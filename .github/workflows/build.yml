@@ -1,16 +1,26 @@
 name: Build and release
 
 # Every push: compile macOS and Windows and keep the installers as workflow artifacts.
-# Pushing a tag like v1.0.0: also publish a GitHub Release with both installers.
+# Publish a release: Actions → "Build and release" → Run workflow → type a version (e.g. 1.0.0).
+# Pushing a tag like v1.0.0 does the same.
 on:
   push:
     branches: ["**"]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish as a GitHub Release (e.g. 1.0.0). Leave empty to only build."
+        required: false
+        default: ""
 
 permissions:
   contents: read
+
+env:
+  # 1.0.0 from the Run workflow form, or from a v1.0.0 tag; empty otherwise.
+  RELEASE_VERSION: ${{ inputs.version || (github.ref_type == 'tag' && github.ref_name) || '' }}
 
 jobs:
   macos:
@@ -19,9 +29,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Version
         run: |
-          V="${GITHUB_REF_NAME#v}"
-          [[ "$GITHUB_REF_TYPE" == "tag" ]] || V="0.0.0-dev"
-          echo "VERSION=$V" >> "$GITHUB_ENV"
+          V="${RELEASE_VERSION#v}"
+          echo "VERSION=${V:-0.0.0}" >> "$GITHUB_ENV"
       - name: Build universal app (Apple silicon + Intel)
         run: |
           APP="build/Claude Usage.app"
@@ -52,7 +61,8 @@ jobs:
       - name: Version
         shell: pwsh
         run: |
-          $v = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { '0.0.0' }
+          $v = $env:RELEASE_VERSION.TrimStart('v')
+          if (-not $v) { $v = '0.0.0' }
           "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Compile
         shell: powershell
@@ -79,21 +89,29 @@ jobs:
           path: dist/ClaudeUsage-Setup.exe
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.version != '') || github.ref_type == 'tag' }}
     needs: [macos, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
+      - name: Tag
+        run: |
+          V="${RELEASE_VERSION#v}"
+          echo "TAG=v$V" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.TAG }}
+          name: Claude Usage Bar ${{ env.TAG }}
+          target_commitish: ${{ github.sha }}
           files: |
             dist/ClaudeUsage-macOS.dmg
             dist/ClaudeUsage-Setup.exe
           body_path: .github/RELEASE_NOTES.md
           generate_release_notes: true
+          make_latest: true
