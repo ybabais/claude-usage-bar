@@ -1,0 +1,39 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile
+        run: |
+          mkdir -p "build/Claude Usage.app/Contents/MacOS"
+          cp macos/Info.plist "build/Claude Usage.app/Contents/Info.plist"
+          xcrun swiftc -O macos/main.swift -o "build/Claude Usage.app/Contents/MacOS/ClaudeUsage" -framework AppKit -framework WebKit
+          codesign --force --sign - "build/Claude Usage.app"
+          cd build && zip -qr ClaudeUsage-macOS.zip "Claude Usage.app"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClaudeUsage-macOS
+          path: build/ClaudeUsage-macOS.zip
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile
+        shell: powershell
+        run: ./windows/install.ps1 -BuildOnly
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClaudeUsage-Windows
+          path: |
+            windows/build/ClaudeUsage.exe
+            windows/build/Microsoft.Web.WebView2.Core.dll
+            windows/build/Microsoft.Web.WebView2.WinForms.dll
+            windows/build/WebView2Loader.dll

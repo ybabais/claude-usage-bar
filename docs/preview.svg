@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="380" viewBox="0 0 860 380" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title>Claude Usage Bar — menu bar preview (sample values)</title>
+  <rect width="860" height="380" rx="14" fill="#1c1c1e"/>
+  <!-- menu bar -->
+  <path d="M0 14 A14 14 0 0 1 14 0 H846 A14 14 0 0 1 860 14 V34 H0 Z" fill="#000"/>
+  <g fill="#fff" font-size="13">
+    <rect x="470" y="6" width="104" height="22" rx="5" fill="#ffffff" fill-opacity="0.18"/>
+    <g transform="translate(478 7)">
+      <circle cx="10" cy="10" r="8.4" fill="none" stroke="#fff" stroke-opacity="0.32" stroke-width="2.8"/>
+      <path d="M10 1.6 A8.4 8.4 0 0 1 17.6 6.42" fill="none" stroke="#5B8DEF" stroke-width="2.8" stroke-linecap="round"/>
+      <circle cx="10" cy="10" r="4" fill="none" stroke="#fff" stroke-opacity="0.32" stroke-width="2.8"/>
+      <path d="M10 6 A4 4 0 0 1 11.93 13.51" fill="none" stroke="#D97757" stroke-width="2.8" stroke-linecap="round"/>
+    </g>
+    <text x="503" y="22">42% · 18%</text>
+    <rect x="590" y="11" width="26" height="13" rx="4" fill="none" stroke="#fff" stroke-opacity="0.7" stroke-width="1.2"/>
+    <rect x="617" y="15" width="2" height="5" fill="#fff" fill-opacity="0.7"/>
+    <text x="603" y="21.5" font-size="9" text-anchor="middle">27</text>
+    <text x="840" y="22" text-anchor="end">Ven. 4 déc. 11:32</text>
+  </g>
+  <!-- dropdown -->
+  <g transform="translate(390 40)">
+    <rect width="290" height="300" rx="10" fill="#2c2c2e" stroke="#ffffff" stroke-opacity="0.14"/>
+    <g font-size="13" fill="#fff" fill-opacity="0.92">
+      <circle cx="19" cy="23" r="4.5" fill="#D97757"/>
+      <text x="30" y="27" font-weight="600">Session (5 h)</text>
+      <text x="274" y="27" text-anchor="end" font-weight="600">42 %</text>
+      <rect x="14" y="38" width="262" height="6" rx="3" fill="#fff" fill-opacity="0.14"/>
+      <rect x="14" y="38" width="110" height="6" rx="3" fill="#D97757"/>
+      <text x="14" y="62" font-size="11" fill-opacity="0.55">Réinitialisation dans 2 h 14 min</text>
+
+      <circle cx="19" cy="89" r="4.5" fill="#5B8DEF"/>
+      <text x="30" y="93" font-weight="600">Semaine</text>
+      <text x="274" y="93" text-anchor="end" font-weight="600">18 %</text>
+      <rect x="14" y="104" width="262" height="6" rx="3" fill="#fff" fill-opacity="0.14"/>
+      <rect x="14" y="104" width="47" height="6" rx="3" fill="#5B8DEF"/>
+      <text x="14" y="128" font-size="11" fill-opacity="0.55">Réinitialisation jeudi 14:00</text>
+
+      <rect x="0" y="146" width="290" height="0.5" fill="#fff" fill-opacity="0.12"/>
+      <text x="14" y="168" fill-opacity="0.4">Mis à jour à 11:32</text>
+      <text x="14" y="192">Actualiser</text><text x="274" y="192" text-anchor="end" fill-opacity="0.45">⌘R</text>
+      <text x="14" y="216">Ouvrir les réglages d'utilisation…</text>
+      <rect x="0" y="230" width="290" height="0.5" fill="#fff" fill-opacity="0.12"/>
+      <text x="14" y="252">✓  Ouvrir au démarrage du Mac</text>
+      <text x="14" y="276">Quitter Claude Usage</text><text x="274" y="276" text-anchor="end" fill-opacity="0.45">⌘Q</text>
+    </g>
+  </g>
+  <text x="20" y="366" font-size="11" fill="#fff" fill-opacity="0.4">Sample values</text>
+</svg>
