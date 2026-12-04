@@ -32,7 +32,9 @@ Write-Host "-> Compilation..."
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path $csc)) { $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }
 if (-not (Test-Path $csc)) { throw ".NET Framework 4 introuvable (csc.exe)." }
-& $csc /nologo /target:winexe /optimize+ /codepage:65001 "/out:$dest\ClaudeUsage.exe" `
+$ico = Join-Path $src '..\assets\ClaudeUsage.ico'
+$iconArg = if (Test-Path $ico) { "/win32icon:$ico" } else { "/nologo" }
+& $csc /nologo /target:winexe /optimize+ /codepage:65001 $iconArg "/out:$dest\ClaudeUsage.exe" `
     /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
     /r:System.Net.Http.dll /r:System.Web.Extensions.dll `
     "/r:$dest\Microsoft.Web.WebView2.Core.dll" "/r:$dest\Microsoft.Web.WebView2.WinForms.dll" `

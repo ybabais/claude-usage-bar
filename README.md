@@ -24,23 +24,26 @@
 
 ## Install
 
-### macOS
+Download the latest installer from **[Releases](https://github.com/ybabais/claude-usage-bar/releases/latest)**:
 
-Requires Apple's command line tools (the installer offers to install them if missing).
+- **macOS 12+** (Apple silicon and Intel): `ClaudeUsage-macOS.dmg` — open it and drag **Claude Usage** into **Applications**. Then hold **⌘** and drag the icon in the menu bar to place it next to the battery.
+- **Windows 10 / 11**: `ClaudeUsage-Setup.exe` — run it and click through. If the icon is hidden behind the **^** arrow, drag it onto the taskbar. Right‑click → *Show percentage in icon* swaps the rings for a big number.
+
+The app is not signed with a paid certificate, so the system warns you once. On macOS: **System Settings → Privacy & Security → Open Anyway**. On Windows: **More info → Run anyway**.
+
+<details>
+<summary>Build from source instead</summary>
+
+**macOS** (needs Apple's command line tools):
 
 ```bash
 git clone https://github.com/ybabais/claude-usage-bar.git
 bash claude-usage-bar/macos/install.sh
 ```
 
-The app is built into `~/Applications/Claude Usage.app` and added to login items. To move the icon next to the battery, hold **⌘** and drag it.
+**Windows**: download the repository (**Code → Download ZIP**), unzip it and double‑click `windows/Installer.cmd`. It compiles the app with the C# compiler that ships with Windows and installs it to `%LOCALAPPDATA%\ClaudeUsage`.
 
-### Windows
-
-1. Download this repository (**Code → Download ZIP**) and unzip it.
-2. Double‑click `windows/Installer.cmd`. If SmartScreen warns you, choose **More info → Run anyway**.
-
-The installer downloads Microsoft's WebView2 SDK from nuget.org, compiles the app with the C# compiler that ships with Windows, installs it to `%LOCALAPPDATA%\ClaudeUsage` and starts it at sign‑in. If the icon is hidden behind the **^** arrow, drag it onto the taskbar. Right‑click → *Show percentage in icon* swaps the rings for a big number.
+</details>
 
 ## Signing in
 
@@ -59,8 +62,8 @@ Both return `five_hour` and `seven_day` objects with a `utilization` percentage 
 
 ## Uninstall
 
-- **macOS**: menu → *Quit*, then delete `~/Applications/Claude Usage.app` and `~/Library/LaunchAgents/com.claudeusage.menubar.plist`.
-- **Windows**: right‑click → *Quit*, then delete `%LOCALAPPDATA%\ClaudeUsage` and the `ClaudeUsage` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+- **macOS**: menu → *Quit*, then move **Claude Usage** from Applications to the Trash and delete `~/Library/LaunchAgents/com.claudeusage.menubar.plist`.
+- **Windows**: *Settings → Apps → Installed apps → Claude Usage → Uninstall* (or, if you built it yourself, delete `%LOCALAPPDATA%\ClaudeUsage` and the `ClaudeUsage` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
 
 ## Contributing
 

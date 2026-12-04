@@ -14,8 +14,9 @@ fi
 echo "→ Compilation…"
 pkill -x ClaudeUsage 2>/dev/null
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$DIR/Info.plist" "$APP/Contents/Info.plist"
+cp "$DIR/../assets/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns" 2>/dev/null
 if ! xcrun swiftc -O "$DIR/main.swift" -o "$APP/Contents/MacOS/ClaudeUsage" -framework AppKit -framework WebKit; then
   echo "✗ La compilation a échoué (voir ci-dessus)."; exit 1
 fi

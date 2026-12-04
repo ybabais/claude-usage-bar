@@ -1,39 +1,99 @@
-name: Build
+name: Build and release
 
+# Every push: compile macOS and Windows and keep the installers as workflow artifacts.
+# Pushing a tag like v1.0.0: also publish a GitHub Release with both installers.
 on:
   push:
+    branches: ["**"]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Compile
+      - name: Version
         run: |
-          mkdir -p "build/Claude Usage.app/Contents/MacOS"
-          cp macos/Info.plist "build/Claude Usage.app/Contents/Info.plist"
-          xcrun swiftc -O macos/main.swift -o "build/Claude Usage.app/Contents/MacOS/ClaudeUsage" -framework AppKit -framework WebKit
-          codesign --force --sign - "build/Claude Usage.app"
-          cd build && zip -qr ClaudeUsage-macOS.zip "Claude Usage.app"
+          V="${GITHUB_REF_NAME#v}"
+          [[ "$GITHUB_REF_TYPE" == "tag" ]] || V="0.0.0-dev"
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+      - name: Build universal app (Apple silicon + Intel)
+        run: |
+          APP="build/Claude Usage.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp macos/Info.plist "$APP/Contents/Info.plist"
+          cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
+          for arch in arm64 x86_64; do
+            xcrun swiftc -O -target $arch-apple-macos12 macos/main.swift -o build/ClaudeUsage-$arch -framework AppKit -framework WebKit
+          done
+          lipo -create build/ClaudeUsage-arm64 build/ClaudeUsage-x86_64 -output "$APP/Contents/MacOS/ClaudeUsage"
+          codesign --force --deep --sign - "$APP"
+      - name: Build .dmg
+        run: |
+          mkdir -p dmg dist
+          cp -R "build/Claude Usage.app" dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname "Claude Usage" -srcfolder dmg -ov -format UDZO dist/ClaudeUsage-macOS.dmg
       - uses: actions/upload-artifact@v4
         with:
-          name: ClaudeUsage-macOS
-          path: build/ClaudeUsage-macOS.zip
+          name: macos
+          path: dist/ClaudeUsage-macOS.dmg
 
   windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Version
+        shell: pwsh
+        run: |
+          $v = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { '0.0.0' }
+          "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Compile
         shell: powershell
         run: ./windows/install.ps1 -BuildOnly
+      - name: Collect WebView2 loaders for every architecture
+        shell: pwsh
+        run: |
+          $pkg = Get-ChildItem windows/build -Directory -Filter 'webview2-*' | Select-Object -First 1
+          foreach ($pair in @(@('arm64','win-arm64'), @('x64','win-x64'), @('x86','win-x86'))) {
+            $dir = "windows/build/loaders/$($pair[0])"
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            Copy-Item "$($pkg.FullName)/runtimes/$($pair[1])/native/WebView2Loader.dll" $dir
+          }
+      - name: Build Setup.exe
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc "/DAppVersion=$env:VERSION" windows/installer.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       - uses: actions/upload-artifact@v4
         with:
-          name: ClaudeUsage-Windows
-          path: |
-            windows/build/ClaudeUsage.exe
-            windows/build/Microsoft.Web.WebView2.Core.dll
-            windows/build/Microsoft.Web.WebView2.WinForms.dll
-            windows/build/WebView2Loader.dll
+          name: windows
+          path: dist/ClaudeUsage-Setup.exe
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/ClaudeUsage-macOS.dmg
+            dist/ClaudeUsage-Setup.exe
+          body_path: .github/RELEASE_NOTES.md
+          generate_release_notes: true

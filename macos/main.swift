@@ -202,6 +202,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
         menu.delegate = self
         item.menu = menu
 
+        // Premier lancement (installé depuis le .dmg) : lancement au démarrage activé par défaut.
+        if !UserDefaults.standard.bool(forKey: "didSetupLoginItem") {
+            UserDefaults.standard.set(true, forKey: "didSetupLoginItem")
+            if !FileManager.default.fileExists(atPath: agentPath) { toggleLogin() }
+        }
+
         refresh()
         timers.append(Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in self?.refresh() })
         timers.append(Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.render() })

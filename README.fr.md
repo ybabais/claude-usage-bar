@@ -24,23 +24,26 @@
 
 ## Installation
 
-### macOS
+Télécharge le dernier installateur dans **[Releases](https://github.com/ybabais/claude-usage-bar/releases/latest)** :
 
-Il faut les outils en ligne de commande d'Apple (l'installateur propose de les installer s'ils manquent).
+- **macOS 12+** (Apple silicon et Intel) : `ClaudeUsage-macOS.dmg` — ouvre-le et glisse **Claude Usage** dans **Applications**. Ensuite, maintiens **⌘** et fais glisser l'icône de la barre de menus à côté de la batterie.
+- **Windows 10 / 11** : `ClaudeUsage-Setup.exe` — lance-le et suis l'installation. Si l'icône est cachée derrière la flèche **^**, fais-la glisser dans la barre des tâches. Clic droit → *Afficher le pourcentage dans l'icône* remplace les anneaux par un grand chiffre.
+
+L'app n'est pas signée avec un certificat payant : le système prévient une fois. Sur Mac : **Réglages Système → Confidentialité et sécurité → Ouvrir quand même**. Sur Windows : **Informations complémentaires → Exécuter quand même**.
+
+<details>
+<summary>Compiler soi-même</summary>
+
+**macOS** (outils en ligne de commande d'Apple requis) :
 
 ```bash
 git clone https://github.com/ybabais/claude-usage-bar.git
 bash claude-usage-bar/macos/install.sh
 ```
 
-L'app est compilée dans `~/Applications/Claude Usage.app` et lancée au démarrage. Pour placer l'icône à côté de la batterie, maintiens **⌘** et fais-la glisser.
+**Windows** : télécharge le dépôt (**Code → Download ZIP**), décompresse-le et double-clique sur `windows/Installer.cmd`. Il compile l'app avec le compilateur C# fourni avec Windows et l'installe dans `%LOCALAPPDATA%\ClaudeUsage`.
 
-### Windows
-
-1. Télécharge ce dépôt (**Code → Download ZIP**) et décompresse-le.
-2. Double-clique sur `windows/Installer.cmd`. Si SmartScreen s'affiche : **Informations complémentaires → Exécuter quand même**.
-
-L'installateur télécharge le SDK WebView2 de Microsoft depuis nuget.org, compile l'app avec le compilateur C# fourni avec Windows, l'installe dans `%LOCALAPPDATA%\ClaudeUsage` et la lance à l'ouverture de session. Si l'icône est cachée derrière la flèche **^**, fais-la glisser dans la barre des tâches. Clic droit → *Afficher le pourcentage dans l'icône* remplace les anneaux par un grand chiffre.
+</details>
 
 ## Connexion
 
@@ -59,8 +62,8 @@ Les deux renvoient `five_hour` et `seven_day`, chacun avec un pourcentage `utili
 
 ## Désinstallation
 
-- **macOS** : menu → *Quitter*, puis supprime `~/Applications/Claude Usage.app` et `~/Library/LaunchAgents/com.claudeusage.menubar.plist`.
-- **Windows** : clic droit → *Quitter*, puis supprime `%LOCALAPPDATA%\ClaudeUsage` et la valeur `ClaudeUsage` dans `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+- **macOS** : menu → *Quitter*, puis mets **Claude Usage** à la corbeille depuis Applications et supprime `~/Library/LaunchAgents/com.claudeusage.menubar.plist`.
+- **Windows** : *Paramètres → Applications → Applications installées → Claude Usage → Désinstaller* (ou, si tu l'as compilée toi-même, supprime `%LOCALAPPDATA%\ClaudeUsage` et la valeur `ClaudeUsage` dans `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
 
 ## Contribuer
 
