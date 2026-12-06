@@ -96,6 +96,25 @@ namespace ClaudeUsage
         // Essaie chaque organisation (celle avec le chat d'abord) et garde la première qui renvoie des limites.
         public const string UsageJS = @"(async () => {
   const send = (o) => chrome.webview.postMessage(JSON.stringify(o));
+  const norm = (b) => {
+    if (!b || b.five_hour || b.seven_day || !Array.isArray(b.limits)) return b;
+    const out = Object.assign({}, b);
+    for (const l of b.limits) {
+      if (!l || typeof l !== 'object') continue;
+      const txt = JSON.stringify([Object.keys(l), Object.values(l).filter(v => typeof v === 'string' && !/\d{4}-\d\d-\d\dT/.test(v))]).toLowerCase();
+      const model = /opus|sonnet|haiku|cowork|oauth/.test(txt);
+      const kind = /5h|five|hour|session/.test(txt) ? 'five_hour' : (/7d|seven|week/.test(txt) && !model) ? 'seven_day' : null;
+      if (!kind || out[kind]) continue;
+      let u = l.utilization ?? l.percent ?? l.percentage ?? l.used_percent ?? l.usage;
+      if (typeof u === 'string') u = parseFloat(u);
+      if (typeof u !== 'number' || isNaN(u)) continue;
+      if (u <= 1 && !Number.isInteger(u)) u = u * 100;
+      let r = l.resets_at ?? l.reset_at ?? l.resetsAt ?? l.ends_at ?? null;
+      if (typeof r === 'number') r = new Date(r < 1e12 ? r * 1000 : r).toISOString();
+      out[kind] = { utilization: u, resets_at: r };
+    }
+    return out;
+  };
   try {
     const o = await fetch('/api/organizations', { credentials: 'include' });
     if (!o.ok) { send({ kind: 'usage', status: o.status }); return; }
@@ -107,7 +126,7 @@ namespace ClaudeUsage
     for (const org of ordered) {
       const r = await fetch('/api/organizations/' + org.uuid + '/usage', { credentials: 'include' });
       let body = null;
-      try { body = await r.json(); } catch (e) { }
+      try { body = norm(await r.json()); } catch (e) { }
       diag.tried.push({ status: r.status, body: body });
       if (r.ok && body && (body.five_hour || body.seven_day)) { send({ kind: 'usage', status: 200, body: body, diag: diag }); return; }
       if (!first) first = { status: r.status, body: body };
@@ -291,7 +310,7 @@ namespace ClaudeUsage
                 NeedsLogin = false;
                 Status = null;
                 if (P5 == null && P7 == null)
-                    Status = "Aucune limite renvoyée par claude.ai (clic droit → Copier le diagnostic)";
+                    Status = "Aucune limite pour ce compte (offre gratuite ?)";
             }
             else if (code == 401 || code == 403) { NotConnected(); return; }
             else if (code == 429) Status = "Trop de requêtes, nouvel essai dans 5 min";
@@ -561,7 +580,7 @@ namespace ClaudeUsage
         {
             int h = 16 + 26 + 2 * 66 + 10;
             if (app.Extras.Count > 0) h += 6 + app.Extras.Count * 20;
-            h += 12 + 22 + (app.NeedsLogin ? 34 : 0) + 34 + 34 + 10;
+            h += 12 + 38 + (app.NeedsLogin ? 34 : 0) + 34 + 34 + 10;
             return h;
         }
 
@@ -659,8 +678,8 @@ namespace ClaudeUsage
                 using (var p = new Pen(line)) g.DrawLine(p, pad, y + S(6), pad + w, y + S(6));
                 y += S(12);
                 string status = app.Status ?? (app.Updated.HasValue ? "Mis à jour à " + app.Updated.Value.ToString("HH:mm") : "");
-                using (var stB = new SolidBrush(app.NeedsLogin ? Theme.Hot : mute)) g.DrawString(status, small, stB, pad, y);
-                y += S(22);
+                using (var stB = new SolidBrush(app.NeedsLogin ? Theme.Hot : mute)) g.DrawString(status, small, stB, new RectangleF(pad, y, w, S(34)));
+                y += S(38);
 
                 loginRect = Rectangle.Empty;
                 if (app.NeedsLogin)

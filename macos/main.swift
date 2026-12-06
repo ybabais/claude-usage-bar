@@ -4,7 +4,26 @@ import AppKit
 import WebKit
 
 // Lit l'utilisation via la session claude.ai (cookies du navigateur intégré, comme sur claude.ai/settings/usage).
-let usageJS = """
+let usageJS = #"""
+const norm = (b) => {
+  if (!b || b.five_hour || b.seven_day || !Array.isArray(b.limits)) return b;
+  const out = Object.assign({}, b);
+  for (const l of b.limits) {
+    if (!l || typeof l !== 'object') continue;
+    const txt = JSON.stringify([Object.keys(l), Object.values(l).filter(v => typeof v === 'string' && !/\d{4}-\d\d-\d\dT/.test(v))]).toLowerCase();
+    const model = /opus|sonnet|haiku|cowork|oauth/.test(txt);
+    const kind = /5h|five|hour|session/.test(txt) ? 'five_hour' : (/7d|seven|week/.test(txt) && !model) ? 'seven_day' : null;
+    if (!kind || out[kind]) continue;
+    let u = l.utilization ?? l.percent ?? l.percentage ?? l.used_percent ?? l.usage;
+    if (typeof u === 'string') u = parseFloat(u);
+    if (typeof u !== 'number' || isNaN(u)) continue;
+    if (u <= 1 && !Number.isInteger(u)) u = u * 100;
+    let r = l.resets_at ?? l.reset_at ?? l.resetsAt ?? l.ends_at ?? null;
+    if (typeof r === 'number') r = new Date(r < 1e12 ? r * 1000 : r).toISOString();
+    out[kind] = { utilization: u, resets_at: r };
+  }
+  return out;
+};
 const o = await fetch('/api/organizations', { credentials: 'include' });
 if (!o.ok) return JSON.stringify({ status: o.status });
 const orgs = (await o.json()) || [];
@@ -15,13 +34,13 @@ let first = null;
 for (const org of ordered) {
   const r = await fetch('/api/organizations/' + org.uuid + '/usage', { credentials: 'include' });
   let body = null;
-  try { body = await r.json(); } catch (e) {}
+  try { body = norm(await r.json()); } catch (e) {}
   diag.tried.push({ status: r.status, body: body });
   if (r.ok && body && (body.five_hour || body.seven_day)) return JSON.stringify({ status: 200, body: body, diag: diag });
   if (!first) first = { status: r.status, body: body };
 }
 return JSON.stringify({ status: first ? first.status : 404, body: first ? first.body : null, diag: diag });
-"""
+"""#
 let safariUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
 // MARK: - Données
@@ -431,7 +450,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
             helpItem.isHidden = true
             let f = DateFormatter(); f.locale = Locale(identifier: "fr_FR"); f.dateFormat = "HH:mm"
             statusLine.title = "Mis à jour à \(f.string(from: Date()))"
-            if p5 == nil && p7 == nil { statusLine.title = "Aucune limite renvoyée — Copier le diagnostic" }
+            if p5 == nil && p7 == nil { statusLine.title = "Aucune limite pour ce compte (offre gratuite ?)" }
             render()
         case 401, 403:
             show(error: "Non connecté à ton compte Claude", needsSetup: true)
