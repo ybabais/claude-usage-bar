@@ -93,17 +93,27 @@ namespace ClaudeUsage
 
     class TrayApp : ApplicationContext
     {
+        // Essaie chaque organisation (celle avec le chat d'abord) et garde la première qui renvoie des limites.
         public const string UsageJS = @"(async () => {
   const send = (o) => chrome.webview.postMessage(JSON.stringify(o));
   try {
     const o = await fetch('/api/organizations', { credentials: 'include' });
     if (!o.ok) { send({ kind: 'usage', status: o.status }); return; }
-    const orgs = await o.json();
-    const org = (orgs || []).find(x => (x.capabilities || []).includes('chat')) || (orgs || [])[0];
-    if (!org) { send({ kind: 'usage', status: 404 }); return; }
-    const r = await fetch('/api/organizations/' + org.uuid + '/usage', { credentials: 'include' });
-    send({ kind: 'usage', status: r.status, body: r.ok ? await r.json() : null });
-  } catch (e) { send({ kind: 'usage', status: 0 }); }
+    const orgs = (await o.json()) || [];
+    const isChat = (x) => (x.capabilities || []).includes('chat');
+    const ordered = orgs.filter(isChat).concat(orgs.filter(x => !isChat(x)));
+    const diag = { orgs: orgs.map(x => ({ capabilities: x.capabilities || [] })), tried: [] };
+    let first = null;
+    for (const org of ordered) {
+      const r = await fetch('/api/organizations/' + org.uuid + '/usage', { credentials: 'include' });
+      let body = null;
+      try { body = await r.json(); } catch (e) { }
+      diag.tried.push({ status: r.status, body: body });
+      if (r.ok && body && (body.five_hour || body.seven_day)) { send({ kind: 'usage', status: 200, body: body, diag: diag }); return; }
+      if (!first) first = { status: r.status, body: body };
+    }
+    send({ kind: 'usage', status: first ? first.status : 404, body: first ? first.body : null, diag: diag });
+  } catch (e) { send({ kind: 'usage', status: 0, diag: { error: String(e) } }); }
 })();";
 
         readonly NotifyIcon tray = new NotifyIcon();
@@ -122,6 +132,7 @@ namespace ClaudeUsage
         public Period P5, P7;
         public readonly List<KeyValuePair<string, double>> Extras = new List<KeyValuePair<string, double>>();
         public DateTime? Updated;
+        public string LastDiag = "(aucune réponse reçue pour l'instant)";
         public string Status = "Chargement…";
         public bool NeedsLogin;
         public DateTime FlyoutClosedAt = DateTime.MinValue;
@@ -241,6 +252,7 @@ namespace ClaudeUsage
             try { obj = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(e.TryGetWebMessageAsString()); }
             catch { return; }
             loading = false;
+            LastDiag = e.TryGetWebMessageAsString();
             int status = obj.ContainsKey("status") && obj["status"] != null ? Convert.ToInt32(obj["status"]) : 0;
             Handle(status, obj.ContainsKey("body") ? obj["body"] as Dictionary<string, object> : null);
         }
@@ -278,6 +290,8 @@ namespace ClaudeUsage
                 Updated = DateTime.Now;
                 NeedsLogin = false;
                 Status = null;
+                if (P5 == null && P7 == null)
+                    Status = "Aucune limite renvoyée par claude.ai (clic droit → Copier le diagnostic)";
             }
             else if (code == 401 || code == 403) { NotConnected(); return; }
             else if (code == 429) Status = "Trop de requêtes, nouvel essai dans 5 min";
@@ -354,6 +368,10 @@ namespace ClaudeUsage
             ctx.Items.Add(connectItem);
             ctx.Items.Add(new ToolStripMenuItem("Actualiser", null, (s, e) => Refresh()));
             ctx.Items.Add(new ToolStripMenuItem("Ouvrir les réglages d'utilisation", null, (s, e) => OpenUsagePage()));
+            ctx.Items.Add(new ToolStripMenuItem("Copier le diagnostic", null, (s, e) =>
+            {
+                try { Clipboard.SetText("Claude Usage " + Application.ProductVersion + "\r\n" + LastDiag); } catch { }
+            }));
             ctx.Items.Add(new ToolStripSeparator());
             ctx.Items.Add(numberItem);
             ctx.Items.Add(startupItem);

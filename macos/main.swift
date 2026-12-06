@@ -7,11 +7,20 @@ import WebKit
 let usageJS = """
 const o = await fetch('/api/organizations', { credentials: 'include' });
 if (!o.ok) return JSON.stringify({ status: o.status });
-const orgs = await o.json();
-const org = (orgs || []).find(x => (x.capabilities || []).includes('chat')) || (orgs || [])[0];
-if (!org) return JSON.stringify({ status: 404 });
-const r = await fetch('/api/organizations/' + org.uuid + '/usage', { credentials: 'include' });
-return JSON.stringify({ status: r.status, body: r.ok ? await r.json() : null });
+const orgs = (await o.json()) || [];
+const isChat = (x) => (x.capabilities || []).includes('chat');
+const ordered = orgs.filter(isChat).concat(orgs.filter(x => !isChat(x)));
+const diag = { orgs: orgs.map(x => ({ capabilities: x.capabilities || [] })), tried: [] };
+let first = null;
+for (const org of ordered) {
+  const r = await fetch('/api/organizations/' + org.uuid + '/usage', { credentials: 'include' });
+  let body = null;
+  try { body = await r.json(); } catch (e) {}
+  diag.tried.push({ status: r.status, body: body });
+  if (r.ok && body && (body.five_hour || body.seven_day)) return JSON.stringify({ status: 200, body: body, diag: diag });
+  if (!first) first = { status: r.status, body: body };
+}
+return JSON.stringify({ status: first ? first.status : 404, body: first ? first.body : null, diag: diag });
 """
 let safariUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
@@ -146,6 +155,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
     var loginView: WKWebView?
     var loginPoll: Timer?
     var autoLoginShown = false
+    var lastDiag = "(aucune réponse reçue pour l'instant)"
     let logoutItem = NSMenuItem(title: "Se déconnecter de claude.ai", action: #selector(logout), keyEquivalent: "")
 
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -192,6 +202,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
         menu.addItem(r)
         let o = NSMenuItem(title: "Ouvrir les réglages d'utilisation…", action: #selector(openUsage), keyEquivalent: ""); o.target = self
         menu.addItem(o)
+        let d = NSMenuItem(title: "Copier le diagnostic", action: #selector(copyDiag), keyEquivalent: ""); d.target = self
+        menu.addItem(d)
         menu.addItem(.separator())
         loginItem.target = self
         menu.addItem(loginItem)
@@ -306,6 +318,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
                   let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else {
                 self.show(error: "Lecture impossible, nouvel essai dans 5 min"); return
             }
+            self.lastDiag = s
             let status = (obj["status"] as? NSNumber)?.intValue ?? 0
             if status == 401 || status == 403 {
                 self.show(error: "Non connecté à ton compte Claude", needsSetup: true)
@@ -418,6 +431,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
             helpItem.isHidden = true
             let f = DateFormatter(); f.locale = Locale(identifier: "fr_FR"); f.dateFormat = "HH:mm"
             statusLine.title = "Mis à jour à \(f.string(from: Date()))"
+            if p5 == nil && p7 == nil { statusLine.title = "Aucune limite renvoyée — Copier le diagnostic" }
             render()
         case 401, 403:
             show(error: "Non connecté à ton compte Claude", needsSetup: true)
@@ -428,6 +442,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
         default:
             show(error: "Erreur \(code)")
         }
+    }
+
+    @objc func copyDiag() {
+        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("Claude Usage \(v)\n\(lastDiag)", forType: .string)
     }
 
     @objc func openUsage() { NSWorkspace.shared.open(URL(string: "https://claude.ai/settings/usage")!) }
