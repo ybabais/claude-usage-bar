@@ -486,20 +486,38 @@ namespace ClaudeUsage
         }
 
         // Mode chiffre : % de la session en grand, petite barre bleue de la semaine dessous.
+        // Mode chiffre : % de la session qui remplit toute l'icône, fine barre bleue de la semaine dessous.
         static void DrawNumber(Graphics g, int size, double p5, Period p7, bool dark, Color track)
         {
-            string text = Math.Round(p5).ToString(CultureInfo.InvariantCulture);
-            float fs = size * (text.Length >= 3 ? 0.5f : 0.72f);
+            string text = Math.Round(Math.Min(100, Math.Max(0, p5))).ToString(CultureInfo.InvariantCulture);
+            float bh = Math.Max(2f, (float)Math.Round(size * 0.16f));
+            float gap = Math.Max(1f, size * 0.06f);
+            var area = new RectangleF(0, 0, size, size - bh - gap);
             Color c = p5 >= 90 ? Theme.Hot : (dark ? Color.White : Color.Black);
-            using (var f = new Font("Segoe UI", fs, FontStyle.Bold, GraphicsUnit.Pixel))
-            using (var b = new SolidBrush(c))
-            using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                g.DrawString(text, f, b, new RectangleF(-2, -size * 0.1f, size + 4, size), sf);
-            float bh = Math.Max(2, size * 0.13f), y = size - bh;
-            using (var b = new SolidBrush(track)) g.FillRectangle(b, 0, y, size, bh);
+            using (var path = new GraphicsPath())
+            using (var fam = new FontFamily("Segoe UI"))
+            {
+                path.AddString(text, fam, (int)FontStyle.Bold, 100f, new PointF(0, 0), StringFormat.GenericTypographic);
+                RectangleF b = path.GetBounds();
+                if (b.Width > 0 && b.Height > 0)
+                {
+                    // Agrandit les chiffres pour qu'ils occupent toute la place disponible (sans la marge de la police).
+                    float scale = Math.Min(area.Width / b.Width, area.Height / b.Height);
+                    using (var m = new Matrix())
+                    {
+                        m.Translate(area.X + (area.Width - b.Width * scale) / 2f, area.Y + (area.Height - b.Height * scale) / 2f);
+                        m.Scale(scale, scale);
+                        m.Translate(-b.X, -b.Y);
+                        path.Transform(m);
+                    }
+                    using (var br = new SolidBrush(c)) g.FillPath(br, path);
+                }
+            }
+            float y = size - bh;
+            using (var br = new SolidBrush(track)) g.FillRectangle(br, 0, y, size, bh);
             if (p7 != null && p7.Pct.HasValue)
-                using (var b = new SolidBrush(Theme.Week))
-                    g.FillRectangle(b, 0, y, (float)(size * Math.Max(0.06, Math.Min(1, p7.Pct.Value / 100))), bh);
+                using (var br = new SolidBrush(Theme.Week))
+                    g.FillRectangle(br, 0, y, (float)(size * Math.Max(0.08, Math.Min(1, p7.Pct.Value / 100))), bh);
         }
 
         // ---- Réglages ----
