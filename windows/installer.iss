@@ -23,13 +23,29 @@ UninstallDisplayIcon={app}\ClaudeUsage.exe
 UninstallDisplayName=Claude Usage
 Compression=lzma2
 SolidCompression=yes
-WizardStyle=modern
+; Interface : style moderne qui suit le thème clair/sombre de Windows (Inno Setup 6.6+), images aux couleurs de l'app.
+WizardStyle=modern dynamic
+DisableWelcomePage=no
+WizardImageFile=installer\wizard-100.bmp,installer\wizard-150.bmp,installer\wizard-200.bmp
+WizardImageStretch=no
+WizardSmallImageFile=installer\small-100.bmp,installer\small-150.bmp,installer\small-200.bmp
+WizardSmallImageFileDynamicDark=installer\small-dark-100.bmp,installer\small-dark-150.bmp,installer\small-dark-200.bmp
 CloseApplications=force
 RestartApplications=no
 
 [Languages]
 Name: "french"; MessagesFile: "compiler:Languages\French.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Messages]
+french.WelcomeLabel1=Bienvenue dans Claude Usage
+french.WelcomeLabel2=Claude Usage affiche ton utilisation de Claude — la session de 5 heures et la limite de la semaine — dans la zone de notification, à côté de l'heure.%n%nL'installation prend quelques secondes et ne demande pas de droits administrateur.
+french.FinishedHeadingLabel=Claude Usage est prêt
+french.FinishedLabel=L'icône aux deux anneaux est maintenant en bas à droite, près de l'heure. Au premier lancement, connecte-toi à ton compte Claude dans la petite fenêtre qui s'ouvre.%n%nAstuce : si l'icône est cachée derrière la flèche ^, fais-la glisser dans la barre des tâches.
+english.WelcomeLabel1=Welcome to Claude Usage
+english.WelcomeLabel2=Claude Usage shows your Claude usage — the 5-hour session and the weekly limit — in the system tray, next to the clock.%n%nSetup takes a few seconds and needs no administrator rights.
+english.FinishedHeadingLabel=Claude Usage is ready
+english.FinishedLabel=The two-ring icon is now in the bottom-right corner, next to the clock. On first launch, sign in to your Claude account in the small window that opens.%n%nTip: if the icon is hidden behind the ^ arrow, drag it onto the taskbar.
 
 [CustomMessages]
 french.StartupTask=Lancer Claude Usage au démarrage de Windows

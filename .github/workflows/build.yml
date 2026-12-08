@@ -100,8 +100,10 @@ jobs:
       - name: Build Setup.exe
         shell: pwsh
         run: |
+          # Inno Setup 6.6+ is needed for the dark-mode aware wizard.
+          choco upgrade innosetup -y --no-progress | Out-Null
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc /? | Select-Object -First 1
           & $iscc "/DAppVersion=$env:VERSION" windows/installer.iss
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - uses: actions/upload-artifact@v4
