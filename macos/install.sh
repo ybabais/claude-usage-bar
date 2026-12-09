@@ -17,6 +17,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$DIR/Info.plist" "$APP/Contents/Info.plist"
 cp "$DIR/../assets/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns" 2>/dev/null
+cp -R "$DIR/../i18n" "$APP/Contents/Resources/i18n" 2>/dev/null
 if ! xcrun swiftc -O "$DIR/main.swift" -o "$APP/Contents/MacOS/ClaudeUsage" -framework AppKit -framework WebKit -framework UserNotifications -framework Carbon; then
   echo "✗ La compilation a échoué (voir ci-dessus)."; exit 1
 fi

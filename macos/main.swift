@@ -8,9 +8,33 @@ import CryptoKit
 
 // MARK: - Textes FR / EN
 
-let isFrench = (Locale.preferredLanguages.first ?? "en").hasPrefix("fr")
-func T(_ fr: String, _ en: String) -> String { isFrench ? fr : en }
-let appLocale = Locale(identifier: isFrench ? "fr_FR" : "en_US")
+// Langue : français, anglais, ou traduction de l'anglais lue dans Resources/i18n/<langue>.json (espagnol, allemand, portugais).
+let appLang: String = {
+    let l = String((Locale.preferredLanguages.first ?? "en").prefix(2))
+    return ["fr", "en", "es", "de", "pt"].contains(l) ? l : "en"
+}()
+let isFrench = appLang == "fr"
+let translations: [String: String] = {
+    guard ["es", "de", "pt"].contains(appLang), let dir = Bundle.main.resourcePath,
+          let d = FileManager.default.contents(atPath: dir + "/i18n/\(appLang).json"),
+          let j = try? JSONSerialization.jsonObject(with: d) as? [String: String] else { return [:] }
+    return j
+}()
+func T(_ fr: String, _ en: String) -> String { isFrench ? fr : (translations[en] ?? en) }
+let appLocale = Locale(identifier: ["fr": "fr_FR", "es": "es_ES", "de": "de_DE", "pt": "pt_PT"][appLang] ?? "en_US")
+
+func duration(_ minutes: Double) -> String {
+    let m = max(0, Int(minutes)), h = m / 60
+    if h >= 48 { return "\(h / 24) " + T("jours", "days") }
+    return h > 0 ? String(format: "%d h %02d", h, m % 60) : "\(m) min"
+}
+
+func hm(_ d: Date) -> String {
+    let f = DateFormatter()
+    f.locale = appLocale
+    f.dateFormat = appLang == "en" ? "h:mm a" : "HH:mm"
+    return f.string(from: d)
+}
 let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
 let repo = "ybabais/claude-usage-bar"
 
@@ -103,8 +127,30 @@ func readToken() -> String? {
     return t
 }
 
-let sessionColor = NSColor(srgbRed: 0.851, green: 0.467, blue: 0.341, alpha: 1)   // #D97757
-let weekColor = NSColor(srgbRed: 0.357, green: 0.553, blue: 0.937, alpha: 1)      // #5B8DEF
+var sessionColor = NSColor(srgbRed: 0.851, green: 0.467, blue: 0.341, alpha: 1)   // #D97757
+var weekColor = NSColor(srgbRed: 0.357, green: 0.553, blue: 0.937, alpha: 1)      // #5B8DEF
+var currentTheme = "claude"
+
+// Thèmes de couleurs : id, nom FR, nom EN, couleur session, couleur semaine
+let themes: [(String, String, String, String, String)] = [
+    ("claude", "Claude", "Claude", "D97757", "5B8DEF"),
+    ("ocean", "Océan", "Ocean", "1D9E75", "378ADD"),
+    ("forest", "Forêt", "Forest", "639922", "BA7517"),
+    ("violet", "Violet", "Violet", "7F77DD", "D4537E"),
+    ("mono", "Monochrome", "Monochrome", "B0B0B0", "707070"),
+]
+
+func hexColor(_ h: String) -> NSColor {
+    let v = Int(h, radix: 16) ?? 0
+    return NSColor(srgbRed: CGFloat((v >> 16) & 255) / 255, green: CGFloat((v >> 8) & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: 1)
+}
+
+func applyTheme(_ id: String) {
+    let th = themes.first { $0.0 == id } ?? themes[0]
+    currentTheme = th.0
+    sessionColor = hexColor(th.3)
+    weekColor = hexColor(th.4)
+}
 let modelColor = NSColor(srgbRed: 0.612, green: 0.471, blue: 0.902, alpha: 1)
 
 func valueColor(_ p: Double) -> NSColor { p >= 90 ? .systemRed : p >= 70 ? .systemOrange : .labelColor }
@@ -146,7 +192,7 @@ final class History {
 
     func add(_ p5: Period?, _ p7: Period?) {
         samples.append(Sample(time: Date(), p5: p5?.pct, p7: p7?.pct, r5: p5?.reset, r7: p7?.reset))
-        let cutoff = Date().addingTimeInterval(-8 * 86400)
+        let cutoff = Date().addingTimeInterval(-35 * 86400)
         samples.removeAll { $0.time < cutoff }
         func u(_ d: Date?) -> String { d.map { String(Int($0.timeIntervalSince1970)) } ?? "0" }
         func n(_ v: Double?) -> String { v.map { String(format: "%.2f", $0) } ?? "" }
@@ -196,6 +242,25 @@ final class History {
         return h
     }
 
+    func since(days: Double) -> [Sample] {
+        let cutoff = Date().addingTimeInterval(-days * 86400)
+        return samples.filter { $0.time >= cutoff }
+    }
+
+    /// Les 7 jours avant aujourd'hui : utilisation hebdo maximale et jour le plus chargé.
+    func lastWeek() -> (peak7: Double?, busiest: Date?)? {
+        let end = Calendar.current.startOfDay(for: Date()), start = end.addingTimeInterval(-7 * 86400)
+        let pts = samples.filter { $0.time >= start && $0.time < end }
+        guard pts.count >= 2 else { return nil }
+        var perDay: [Date: Double] = [:]
+        for i in 1..<pts.count {
+            let a = pts[i - 1], b = pts[i]
+            guard let pa = a.p5, let pb = b.p5, same(a.r5, b.r5), pb > pa else { continue }
+            perDay[Calendar.current.startOfDay(for: b.time), default: 0] += pb - pa
+        }
+        return (pts.compactMap { $0.p7 }.max(), perDay.max { $0.value < $1.value }?.key)
+    }
+
     func weekCurve() -> [(Date, Double)] {
         let cutoff = Date().addingTimeInterval(-7 * 86400)
         return samples.compactMap { s in (s.time >= cutoff && s.p7 != nil) ? (s.time, s.p7!) : nil }
@@ -218,14 +283,24 @@ struct CodeStats {
         return "\(n)"
     }
 
-    static func today() -> CodeStats? {
+    var perDay: [Date: Int] = [:]
+    var projects7d: [(String, Int)] = []
+    var tokens7d = 0
+
+    static func today() -> CodeStats? { collect(days: 1) }
+
+    /// Tokens Claude Code des `days` derniers jours, par jour et par projet.
+    static func collect(days: Int) -> CodeStats? {
         let dir = claudeDir() + "/projects"
         let fm = FileManager.default
         guard fm.fileExists(atPath: dir), let en = fm.enumerator(atPath: dir) else { return nil }
         var stats = CodeStats()
         var seen = Set<String>()
-        var per: [String: Int] = [:]
-        let start = Calendar.current.startOfDay(for: Date())
+        var perToday: [String: Int] = [:], perWeek: [String: Int] = [:]
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        let start = today.addingTimeInterval(-Double(days - 1) * 86400)
+        let weekStart = today.addingTimeInterval(-6 * 86400)
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let iso2 = ISO8601DateFormatter()
@@ -253,12 +328,18 @@ struct CodeStats {
                 if total == 0 { continue }
                 var project = fallback
                 if let cwd = first(rCwd, s) { project = (cwd.replacingOccurrences(of: "\\\\", with: "\\") as NSString).lastPathComponent }
-                stats.tokens += total
-                stats.messages += 1
-                per[project, default: 0] += total
+                let day = cal.startOfDay(for: date)
+                stats.perDay[day, default: 0] += total
+                if day >= weekStart { stats.tokens7d += total; perWeek[project, default: 0] += total }
+                if day == today {
+                    stats.tokens += total
+                    stats.messages += 1
+                    perToday[project, default: 0] += total
+                }
             }
         }
-        stats.projects = Array(per.sorted { $0.value > $1.value }.prefix(3)).map { ($0.key, $0.value) }
+        stats.projects = Array(perToday.sorted { $0.value > $1.value }.prefix(3)).map { ($0.key, $0.value) }
+        stats.projects7d = Array(perWeek.sorted { $0.value > $1.value }.prefix(5)).map { ($0.key, $0.value) }
         return stats
     }
 }
@@ -440,22 +521,370 @@ final class HistoryView: NSView {
 // MARK: - Raccourci clavier global (⌃⌥⌘C)
 
 var hotKeyRef: EventHotKeyRef?
+var hotKeyRef2: EventHotKeyRef?
 var hotKeyHandlerInstalled = false
 
 func setHotKey(_ on: Bool) {
     if !hotKeyHandlerInstalled {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
-            DispatchQueue.main.async { (NSApp.delegate as? App)?.newChat() }
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+            var hk = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
+                              MemoryLayout<EventHotKeyID>.size, nil, &hk)
+            let which = hk.id
+            DispatchQueue.main.async {
+                if which == 2 { (NSApp.delegate as? App)?.openMenu() } else { (NSApp.delegate as? App)?.newChat() }
+            }
             return noErr
         }, 1, &spec, nil, nil)
         hotKeyHandlerInstalled = true
     }
     if let r = hotKeyRef { UnregisterEventHotKey(r); hotKeyRef = nil }
+    if let r = hotKeyRef2 { UnregisterEventHotKey(r); hotKeyRef2 = nil }
     if on {
-        let id = EventHotKeyID(signature: OSType(0x43555342), id: 1)
-        RegisterEventHotKey(UInt32(kVK_ANSI_C), UInt32(cmdKey | optionKey | controlKey), id, GetApplicationEventTarget(), 0, &hotKeyRef)
+        // ⌃⌥⌘C : nouvelle conversation ; ⌃⌥⌘U : ouvrir le menu
+        RegisterEventHotKey(UInt32(kVK_ANSI_C), UInt32(cmdKey | optionKey | controlKey), EventHotKeyID(signature: OSType(0x43555342), id: 1),
+                            GetApplicationEventTarget(), 0, &hotKeyRef)
+        RegisterEventHotKey(UInt32(kVK_ANSI_U), UInt32(cmdKey | optionKey | controlKey), EventHotKeyID(signature: OSType(0x43555342), id: 2),
+                            GetApplicationEventTarget(), 0, &hotKeyRef2)
     }
+}
+
+// MARK: - Dessins communs (statistiques, widget, accueil, image à partager)
+
+let gInk = NSColor(white: 0.94, alpha: 1), gMute = NSColor(white: 0.63, alpha: 1)
+let gLine = NSColor(white: 0.25, alpha: 1), gTrack = NSColor(white: 0.27, alpha: 1)
+let gBg = NSColor(srgbRed: 0.125, green: 0.125, blue: 0.13, alpha: 1)
+
+/// Texte dans une vue retournée (y = haut du texte). align : 0 gauche, 1 droite, 2 centré.
+func gText(_ s: String, _ x: CGFloat, _ y: CGFloat, _ size: CGFloat, _ c: NSColor, bold: Bool = false, align: Int = 0) {
+    let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: size, weight: bold ? .semibold : .regular), .foregroundColor: c]
+    let w = (s as NSString).size(withAttributes: attrs).width
+    (s as NSString).draw(at: NSPoint(x: align == 1 ? x - w : align == 2 ? x - w / 2 : x, y: y), withAttributes: attrs)
+}
+
+func gRound(_ r: NSRect, _ rad: CGFloat, _ c: NSColor) {
+    c.setFill()
+    NSBezierPath(roundedRect: r, xRadius: min(rad, r.height / 2), yRadius: min(rad, r.height / 2)).fill()
+}
+
+func gLevel(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ frac: Double, _ c: NSColor) {
+    gRound(NSRect(x: x, y: y, width: w, height: h), h / 2, gTrack)
+    if frac > 0 { gRound(NSRect(x: x, y: y, width: max(h, w * CGFloat(min(1, frac))), height: h), h / 2, c) }
+}
+
+func gLineChart(_ r: NSRect, _ pts: [(Date, Double)], _ t0: Date, _ t1: Date, _ c: NSColor, _ title: String) {
+    gText(title, r.minX, r.minY - 22, 12, gMute)
+    for q in [0.0, 0.5, 1.0] {
+        let y = r.maxY - r.height * CGFloat(q)
+        gLine.setStroke()
+        let l = NSBezierPath(); l.move(to: NSPoint(x: r.minX, y: y)); l.line(to: NSPoint(x: r.maxX, y: y)); l.lineWidth = 1; l.stroke()
+        gText("\(Int(q * 100))%", r.maxX + 4, y - 7, 9, gMute)
+    }
+    let span = max(1, t1.timeIntervalSince(t0))
+    let xy = pts.map { NSPoint(x: r.minX + CGFloat($0.0.timeIntervalSince(t0) / span) * r.width, y: r.maxY - CGFloat(min(100, $0.1) / 100) * r.height) }
+    guard xy.count >= 2 else { gText(T("Pas encore assez de données", "Not enough data yet"), r.midX, r.midY - 8, 12, gMute, align: 2); return }
+    let area = NSBezierPath()
+    area.move(to: NSPoint(x: xy[0].x, y: r.maxY))
+    xy.forEach { area.line(to: $0) }
+    area.line(to: NSPoint(x: xy[xy.count - 1].x, y: r.maxY))
+    area.close()
+    c.withAlphaComponent(0.2).setFill(); area.fill()
+    let line = NSBezierPath()
+    line.move(to: xy[0]); xy.dropFirst().forEach { line.line(to: $0) }
+    line.lineWidth = 2; line.lineJoinStyle = .round
+    c.setStroke(); line.stroke()
+}
+
+func gBars(_ r: NSRect, _ values: [Double], _ c: NSColor, _ labels: [Int: String], _ title: String) {
+    gText(title, r.minX, r.minY - 22, 12, gMute)
+    let mx = values.max() ?? 0
+    let bw = r.width / CGFloat(max(1, values.count))
+    for (i, v) in values.enumerated() {
+        let bh = mx > 0 ? max(2, r.height * CGFloat(v / mx)) : 2
+        gRound(NSRect(x: r.minX + CGFloat(i) * bw + 1.5, y: r.maxY - bh, width: bw - 3, height: bh), 2, v > 0 ? c : gTrack)
+    }
+    for (i, s) in labels { gText(s, r.minX + CGFloat(i) * bw + bw / 2, r.maxY + 4, 10, gMute, align: 2) }
+    if mx <= 0 { gText(T("Pas encore assez de données", "Not enough data yet"), r.midX, r.midY - 8, 12, gMute, align: 2) }
+}
+
+/// L'icône d'un style sur une tuile sombre (aperçus de l'accueil).
+func iconTile(_ app: App, _ style: String, _ size: CGFloat) -> NSImage {
+    NSImage(size: NSSize(width: size, height: size), flipped: false) { r in
+        gRound(r, size * 0.22, NSColor(srgbRed: 0.118, green: 0.118, blue: 0.13, alpha: 1))
+        NSAppearance(named: .darkAqua)!.performAsCurrentDrawingAppearance {
+            app.icon(style, session: 42, week: 18, badge: nil, phase: 0, size: size * 0.8).draw(in: r.insetBy(dx: size * 0.1, dy: size * 0.1))
+        }
+        return true
+    }
+}
+
+/// Image « mon utilisation » à partager (800 × 420).
+func shareCard(_ app: App) -> NSImage {
+    let a = app.active!
+    return NSImage(size: NSSize(width: 800, height: 420), flipped: true) { r in
+        NSGradient(starting: NSColor(srgbRed: 0.12, green: 0.12, blue: 0.13, alpha: 1), ending: NSColor(srgbRed: 0.18, green: 0.15, blue: 0.14, alpha: 1))?.draw(in: r, angle: 30)
+        NSAppearance(named: .darkAqua)!.performAsCurrentDrawingAppearance {
+            app.icon("rings", session: a.p5?.pct, week: a.p7?.pct, badge: nil, phase: 0, size: 220).draw(in: NSRect(x: 48, y: 96, width: 220, height: 220))
+        }
+        gText(T("Mon utilisation de Claude", "My Claude usage"), 310, 54, 32, gInk, bold: true)
+        let d = DateFormatter(); d.locale = appLocale; d.dateStyle = .medium
+        gText(d.string(from: Date()) + " · " + hm(Date()), 310, 100, 16, gMute)
+        var y: CGFloat = 154
+        for (label, p, c) in [(T("Session (5 h)", "Session (5 h)"), a.p5, sessionColor), (T("Semaine", "Week"), a.p7, weekColor)] {
+            gText(label, 310, y, 19, gInk)
+            gText(pctText(p), 750, y - 4, 24, c, bold: true, align: 1)
+            gLevel(310, y + 32, 440, 10, (p?.pct ?? 0) / 100, c)
+            y += 72
+        }
+        if let c = app.code, c.tokens > 0 {
+            gText(T("Claude Code aujourd'hui : ", "Claude Code today: ") + CodeStats.fmt(c.tokens) + " tokens", 310, y + 2, 16, gMute)
+        }
+        gText("Claude Usage Bar · github.com/ybabais/claude-usage-bar", 400, 384, 13, gMute, align: 2)
+        return true
+    }
+}
+
+// MARK: - Fenêtre de statistiques
+
+final class StatsView: NSView {
+    weak var app: App?
+    var buttons: [NSButton] = []
+    override var isFlipped: Bool { true }
+
+    init(app: App) {
+        self.app = app
+        super.init(frame: NSRect(x: 0, y: 0, width: 780, height: 770))
+        for (title, sel) in [(T("Exporter en CSV…", "Export to CSV…"), #selector(export)), (T("Copier mon usage (image)", "Copy my usage (image)"), #selector(copyImage))] {
+            let b = NSButton(title: title, target: self, action: sel)
+            b.bezelStyle = .rounded
+            addSubview(b)
+            buttons.append(b)
+        }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        var x: CGFloat = 24
+        for b in buttons {
+            b.sizeToFit()
+            b.frame.origin = NSPoint(x: x, y: bounds.height - b.frame.height - 14)
+            x += b.frame.width + 10
+        }
+    }
+
+    @objc func copyImage() { app?.copyUsage() }
+
+    @objc func export() {
+        guard let app = app, let a = app.active else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "claude-usage.csv"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let iso = ISO8601DateFormatter()
+        func n(_ v: Double?) -> String { v.map { String(format: "%.1f", $0) } ?? "" }
+        func d(_ v: Date?) -> String { v.map { iso.string(from: $0) } ?? "" }
+        var out = "time,session_pct,week_pct,session_resets_at,week_resets_at\n"
+        for s in a.history.samples { out += "\(d(s.time)),\(n(s.p5)),\(n(s.p7)),\(d(s.r5)),\(d(s.r7))\n" }
+        if let c = app.code, !c.perDay.isEmpty {
+            let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
+            out += "\ndate,claude_code_tokens\n"
+            for (k, v) in c.perDay.sorted(by: { $0.key < $1.key }) { out += "\(f.string(from: k)),\(v)\n" }
+        }
+        try? out.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        gBg.setFill(); bounds.fill()
+        guard let app = app, let a = app.active else { return }
+        let x: CGFloat = 28, w = bounds.width - 80, half = (w - 24) / 2
+        gText(T("Statistiques", "Statistics") + (app.accounts.count > 1 ? "  ·  " + app.displayName(a) : ""), x, 18, 22, gInk, bold: true)
+        var y: CGFloat = 62
+        for (i, row) in [(T("Session (5 h)", "Session (5 h)"), a.p5, sessionColor), (T("Semaine", "Week"), a.p7, weekColor)].enumerated() {
+            let bx = x + CGFloat(i) * (half + 24)
+            gText(row.0, bx, y, 14, gInk, bold: true)
+            gText(pctText(row.1), bx + half, y - 3, 18, row.2, bold: true, align: 1)
+            gLevel(bx, y + 24, half, 8, (row.1?.pct ?? 0) / 100, row.2)
+            gText(resetText(row.1?.reset, long: i == 1), bx, y + 38, 11, gMute)
+        }
+        let now = Date()
+        y = 160
+        gLineChart(NSRect(x: x, y: y, width: w, height: 90), a.history.since(days: 30).compactMap { s in s.p7.map { (s.time, $0) } },
+                   now.addingTimeInterval(-30 * 86400), now, weekColor, T("Semaine — 30 derniers jours", "Week — last 30 days"))
+        y += 135
+        gLineChart(NSRect(x: x, y: y, width: w, height: 90), a.history.since(days: 7).compactMap { s in s.p5.map { (s.time, $0) } },
+                   now.addingTimeInterval(-7 * 86400), now, sessionColor, T("Session (5 h) — 7 derniers jours", "Session (5 h) — last 7 days"))
+        y += 135
+        gBars(NSRect(x: x, y: y, width: half, height: 70), a.history.busyHours(), sessionColor, [0: "0h", 6: "6h", 12: "12h", 18: "18h"],
+              T("Heures les plus chargées", "Busiest hours"))
+        let codeTitle = T("Claude Code — tokens par jour (14 j)", "Claude Code — tokens per day (14 d)")
+        let cx = x + half + 24
+        if let c = app.code {
+            let today = Calendar.current.startOfDay(for: now)
+            let days = (0..<14).map { today.addingTimeInterval(Double($0 - 13) * 86400) }
+            let f = DateFormatter(); f.dateFormat = "dd/MM"
+            var labels: [Int: String] = [:]
+            for q in stride(from: 1, to: 14, by: 4) { labels[q] = f.string(from: days[q]) }
+            gBars(NSRect(x: cx, y: y, width: half, height: 70), days.map { Double(c.perDay[$0] ?? 0) }, weekColor, labels, codeTitle)
+        } else {
+            gText(codeTitle, cx, y - 22, 12, gMute)
+            gText(T("Claude Code n'est pas utilisé sur ce Mac", "Claude Code isn't used on this Mac"), cx + half / 2, y + 30, 12, gMute, align: 2)
+        }
+        y += 116
+        if let c = app.code, let top = c.projects7d.first {
+            gText(T("Projets Claude Code les plus actifs (7 jours)", "Most active Claude Code projects (7 days)"), x, y, 12, gMute)
+            for (k, pr) in c.projects7d.enumerated() {
+                let yy = y + 22 + CGFloat(k) * 22
+                gText(pr.0, x, yy, 12, gInk)
+                gLevel(x + 200, yy + 6, w - 290, 7, Double(pr.1) / Double(top.1), weekColor)
+                gText(CodeStats.fmt(pr.1), x + w, yy, 12, gMute, align: 1)
+            }
+        }
+    }
+}
+
+// MARK: - Mini-widget flottant
+
+final class WidgetView: NSView {
+    weak var app: App?
+    override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { true }
+
+    init(app: App) {
+        self.app = app
+        super.init(frame: NSRect(x: 0, y: 0, width: 286, height: 64))
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let m = NSMenu()
+        let s = NSMenuItem(title: T("Statistiques…", "Statistics…"), action: #selector(App.showStats), keyEquivalent: ""); s.target = app
+        let h = NSMenuItem(title: T("Masquer le widget", "Hide widget"), action: #selector(App.toggleWidgetItem), keyEquivalent: ""); h.target = app
+        m.addItem(s); m.addItem(h)
+        return m
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        gRound(bounds, 12, NSColor(srgbRed: 0.11, green: 0.11, blue: 0.118, alpha: 0.94))
+        guard let a = app?.active else { return }
+        for (i, row) in [("5 h", a.p5, sessionColor), (T("Sem.", "Wk"), a.p7, weekColor)].enumerated() {
+            let y = CGFloat(14 + i * 26)
+            gText(row.0, 12, y - 2, 11, gMute)
+            gLevel(50, y + 4, 112, 7, (row.1?.pct ?? 0) / 100, row.2)
+            gText(row.1?.pct.map { "\(Int($0.rounded()))%" } ?? "–", 214, y - 4, 13, gInk, bold: true, align: 1)
+            if let r = row.1?.reset { gText(duration(r.timeIntervalSinceNow / 60), bounds.width - 10, y - 2, 10, gMute, align: 1) }
+        }
+    }
+}
+
+// MARK: - Écran d'accueil
+
+final class OnboardingWindow: NSWindow {
+    weak var app: App?
+    var pages: [NSView] = []
+    var page = 0
+    let back = NSButton(title: T("Retour", "Back"), target: nil, action: nil)
+    let next = NSButton(title: "", target: nil, action: nil)
+    let dots = NSTextField(labelWithString: "")
+    var styleIds: [String] = []
+
+    init(app: App) {
+        self.app = app
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 580, height: 470), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        title = T("Bienvenue dans Claude Usage", "Welcome to Claude Usage")
+        isReleasedWhenClosed = false
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 580, height: 470))
+        contentView = root
+
+        let p1 = makePage(T("Bienvenue dans Claude Usage", "Welcome to Claude Usage"),
+                      T("Ton utilisation de Claude d'un coup d'œil : la session de 5 heures et la limite de la semaine, avec des prévisions, des statistiques et des alertes utiles.",
+                        "Your Claude usage at a glance: the 5-hour session and the weekly limit, with forecasts, statistics and helpful alerts."))
+        let hero = NSImageView(image: iconTile(app, "rings", 150))
+        hero.frame = NSRect(x: 215, y: 150, width: 150, height: 150)
+        p1.addSubview(hero)
+        let legend = NSTextField(labelWithAttributedString: {
+            let s = NSMutableAttributedString()
+            s.append(NSAttributedString(string: "● ", attributes: [.foregroundColor: sessionColor]))
+            s.append(NSAttributedString(string: T("Session de 5 h", "5-hour session") + "        ", attributes: [.foregroundColor: NSColor.secondaryLabelColor]))
+            s.append(NSAttributedString(string: "● ", attributes: [.foregroundColor: weekColor]))
+            s.append(NSAttributedString(string: T("Semaine", "Week"), attributes: [.foregroundColor: NSColor.secondaryLabelColor]))
+            return s
+        }())
+        legend.sizeToFit()
+        legend.frame.origin = NSPoint(x: (580 - legend.frame.width) / 2, y: 118)
+        p1.addSubview(legend)
+
+        let p2 = makePage(T("Choisis ton style", "Pick your style"), T("Tu pourras le changer à tout moment dans Options → Style de l'icône.", "You can change it anytime in Options → Icon style."))
+        let styles = [("rings", T("Anneaux", "Rings")), ("pie", T("Camembert", "Pie")), ("bars", T("Deux barres", "Two bars")),
+                      ("water", T("Niveau d'eau", "Water level")), ("classic", T("Compteur", "Speedometer"))]
+        for (i, st) in styles.enumerated() {
+            let x = CGFloat(28 + i * 108)
+            let img = NSImageView(image: iconTile(app, st.0, 72))
+            img.frame = NSRect(x: x + 14, y: 230, width: 72, height: 72)
+            p2.addSubview(img)
+            let rb = NSButton(radioButtonWithTitle: st.1, target: self, action: #selector(pickStyle(_:)))
+            rb.tag = i
+            rb.state = app.iconStyle == st.0 ? .on : .off
+            rb.frame = NSRect(x: x, y: 196, width: 104, height: 24)
+            p2.addSubview(rb)
+        }
+        styleIds = styles.map { $0.0 }
+
+        let p3 = makePage(T("Dernières options", "Final options"), T("Tout se règle aussi plus tard dans le menu Options.", "Everything can also be changed later in the Options menu."))
+        let checks: [(String, Bool, Selector)] = [
+            (T("Notifications (80 % et 95 %, fin de session)", "Notifications (80% and 95%, session reset)"), app.flag("notifications", true), #selector(checkNotif(_:))),
+            (T("Alerte « quota bientôt perdu »", "“Quota about to expire” alert"), app.flag("lowAlert", true), #selector(checkLow(_:))),
+            (T("Mini-widget sur le bureau", "Desktop mini widget"), app.widgetPanel != nil, #selector(checkWidget(_:))),
+            (T("Ouvrir au démarrage du Mac", "Open at login"), app.loginItemOn, #selector(checkLogin(_:))),
+        ]
+        for (i, c) in checks.enumerated() {
+            let b = NSButton(checkboxWithTitle: c.0, target: self, action: c.2)
+            b.state = c.1 ? .on : .off
+            b.frame = NSRect(x: 28, y: 300 - CGFloat(i) * 34, width: 520, height: 24)
+            p3.addSubview(b)
+        }
+
+        pages = [p1, p2, p3]
+        pages.forEach { root.addSubview($0) }
+        dots.frame = NSRect(x: 24, y: 22, width: 120, height: 20)
+        dots.textColor = .secondaryLabelColor
+        back.frame = NSRect(x: 356, y: 16, width: 96, height: 32)
+        next.frame = NSRect(x: 456, y: 16, width: 110, height: 32)
+        for b in [back, next] { b.bezelStyle = .rounded; b.target = self }
+        back.action = #selector(goBack)
+        next.action = #selector(goNext)
+        next.keyEquivalent = "\r"
+        [dots, back, next].forEach { root.addSubview($0) }
+        show()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func makePage(_ title: String, _ body: String) -> NSView {
+        let v = NSView(frame: NSRect(x: 0, y: 60, width: 580, height: 410))
+        let t = NSTextField(labelWithString: title)
+        t.font = .systemFont(ofSize: 20, weight: .semibold)
+        t.frame = NSRect(x: 24, y: 360, width: 532, height: 28)
+        let b = NSTextField(wrappingLabelWithString: body)
+        b.textColor = .secondaryLabelColor
+        b.frame = NSRect(x: 26, y: 300, width: 528, height: 50)
+        v.addSubview(t); v.addSubview(b)
+        return v
+    }
+
+    func show() {
+        for (i, p) in pages.enumerated() { p.isHidden = i != page }
+        dots.stringValue = (0..<pages.count).map { $0 == page ? "●" : "○" }.joined(separator: "  ")
+        back.isEnabled = page > 0
+        next.title = page == pages.count - 1 ? T("C'est parti", "Let's go") : T("Suivant", "Next")
+    }
+
+    @objc func goBack() { page = max(0, page - 1); show() }
+    @objc func goNext() { if page == pages.count - 1 { close() } else { page += 1; show() } }
+    @objc func pickStyle(_ s: NSButton) { app?.setStyleId(styleIds[s.tag]) }
+    @objc func checkNotif(_ s: NSButton) { app?.defaults.set(s.state == .on, forKey: "notifications") }
+    @objc func checkLow(_ s: NSButton) { app?.defaults.set(s.state == .on, forKey: "lowAlert") }
+    @objc func checkWidget(_ s: NSButton) { app?.setWidget(s.state == .on) }
+    @objc func checkLogin(_ s: NSButton) { if (s.state == .on) != app?.loginItemOn { app?.toggleLogin() } }
 }
 
 // MARK: - App
@@ -481,6 +910,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
 
     func applicationDidFinishLaunching(_ n: Notification) {
         setupEditMenu()
+        applyTheme(defaults.string(forKey: "theme") ?? "claude")
         loadAccounts()
         menu.delegate = self
         menu.autoenablesItems = false
@@ -504,6 +934,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
         })
         timers.append(Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.render() })
         updateAnimation()
+        if flag("widget", false) { setWidget(true) }
+        if !flag("onboarded", false) { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.showOnboarding() } }
         timers.append(Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in self?.checkUpdate() })
     }
 
@@ -669,7 +1101,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
     // MARK: Notifications
 
     func toast(_ title: String, _ body: String) {
-        guard flag("notifications", true) else { return }
+        guard flag("notifications", true), Date().timeIntervalSince1970 >= defaults.double(forKey: "dndUntil") else { return }
         let c = UNMutableNotificationContent()
         c.title = title
         c.body = body
@@ -688,11 +1120,49 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
         }
         threshold(a, "5", a.p5, prefix + T("Session (5 h)", "Session (5 h)"))
         threshold(a, "7", a.p7, prefix + T("Semaine", "Week"))
+        // Quota bientôt perdu : peu utilisé alors que la réinitialisation approche.
+        if flag("lowAlert", true) {
+            lowAlert(a, "l5", a.p5, 30, prefix, T("Il te reste %@ de ta session de 5 h, qui se réinitialise dans %@ : profites-en !",
+                                                  "You still have %@ of your 5-hour session, which resets in %@ — make the most of it!"))
+            lowAlert(a, "l7", a.p7, 24 * 60, prefix, T("Il te reste %@ de ta limite de la semaine, qui se réinitialise dans %@ : profites-en !",
+                                                       "You still have %@ of your weekly limit, which resets in %@ — make the most of it!"))
+        }
+        weeklySummary(a)
     }
+
+    func lowAlert(_ a: Account, _ key: String, _ p: Period?, _ window: Double, _ prefix: String, _ msg: String) {
+        guard let p = p, let v = p.pct, let r = p.reset else { return }
+        let left = r.timeIntervalSinceNow / 60
+        let k = key + "|" + String(Int(r.timeIntervalSince1970 / 3600))
+        guard left > 0, left <= window, v <= 50, a.notified[k] == nil else { return }
+        a.notified[k] = 1
+        toast(prefix + T("Quota bientôt perdu", "Quota about to expire"), String(format: msg, "\(Int((100 - v).rounded())) %", duration(left)))
+    }
+
+    func weeklySummary(_ a: Account) {
+        let now = Date()
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
+        let key = f.string(from: now)
+        let cal = Calendar.current
+        guard flag("weeklySummary", true), cal.component(.weekday, from: now) == 2, cal.component(.hour, from: now) >= 9,
+              defaults.string(forKey: "lastSummary") != key, let s = a.history.lastWeek() else { return }
+        defaults.set(key, forKey: "lastSummary")
+        var parts: [String] = []
+        if let p = s.peak7 { parts.append(String(format: T("utilisation max de la semaine %d %%", "weekly usage peaked at %d%%"), Int(p.rounded()))) }
+        if let b = s.busiest {
+            let d = DateFormatter(); d.locale = appLocale; d.dateFormat = "EEEE"
+            parts.append(String(format: T("jour le plus chargé : %@", "busiest day: %@"), d.string(from: b)))
+        }
+        if let c = code, c.tokens7d > 0 { parts.append(String(format: T("%@ tokens Claude Code", "%@ Claude Code tokens"), CodeStats.fmt(c.tokens7d))) }
+        let text = parts.joined(separator: ", ") + "."
+        toast(T("Ta semaine avec Claude", "Your week with Claude"), text.prefix(1).uppercased() + text.dropFirst())
+    }
+
+    var thresholds: [Int] { (defaults.array(forKey: "thresholds") as? [Int]) ?? [80, 95] }
 
     func threshold(_ a: Account, _ key: String, _ p: Period?, _ label: String) {
         guard let p = p, let v = p.pct else { return }
-        let level = v >= 95 ? 95 : v >= 80 ? 80 : 0
+        let level = thresholds.filter { v >= Double($0) }.max() ?? 0
         let k = key + "|" + (p.reset.map { String(Int($0.timeIntervalSince1970 / 3600)) } ?? "")
         if level > (a.notified[k] ?? 0) {
             a.notified[k] = level
@@ -802,7 +1272,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
 
     func refreshCode() {
         DispatchQueue.global(qos: .utility).async {
-            let s = CodeStats.today()
+            let s = CodeStats.collect(days: 30)
             DispatchQueue.main.async { self.code = s; self.render() }
         }
     }
@@ -810,8 +1280,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
     // MARK: Barre de menus
 
     // Icône dessinée sur une grille de 32 × 32 (repère retourné : y vers le bas), selon le style choisi.
-    func icon(_ style: String, session p5: Double?, week p7: Double?, badge: NSColor?, phase: CGFloat) -> NSImage {
-        let img = NSImage(size: NSSize(width: 20, height: 20), flipped: true) { rect in
+    func icon(_ style: String, session p5: Double?, week p7: Double?, badge: NSColor?, phase: CGFloat, size: CGFloat = 20) -> NSImage {
+        let img = NSImage(size: NSSize(width: size, height: size), flipped: true) { rect in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
             ctx.scaleBy(x: rect.width / 32, y: rect.height / 32)
             let fg = NSColor.labelColor
@@ -949,9 +1419,17 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
         else {
             let s5 = a.p5?.pct.map { "\(Int($0.rounded()))%" } ?? "–"
             let s7 = a.p7?.pct.map { "\(Int($0.rounded()))%" } ?? "–"
-            text = "\(s5) · \(s7)"
+            switch defaults.string(forKey: "textFormat") ?? "pct" {
+            case "none": text = ""
+            case "named": text = "5h \(s5) · " + T("7j", "7d") + " \(s7)"
+            case "countdown": text = a.p5?.reset.map { "\(s5) · " + duration($0.timeIntervalSinceNow / 60) } ?? "\(s5) · \(s7)"
+            case "remaining": text = a.p5?.pct.map { String(format: T("%d%% restant", "%d%% left"), Int((100 - $0).rounded())) } ?? s5
+            default: text = "\(s5) · \(s7)"
+            }
         }
-        b.attributedTitle = NSAttributedString(string: " " + text, attributes: attrs)
+        widgetPanel?.contentView?.needsDisplay = true
+        statsWindow?.contentView?.needsDisplay = true
+        b.attributedTitle = NSAttributedString(string: text.isEmpty ? "" : " " + text, attributes: attrs)
         b.toolTip = "Claude — 5 h : \(pctText(a.p5))" + T(", semaine : ", ", week: ") + pctText(a.p7)
     }
 
@@ -1050,6 +1528,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
         let status = a.status ?? a.updated.map { T("Mis à jour à ", "Updated at ") + f.string(from: $0) } ?? ""
         menu.addItem(info(status, color: a.needsLogin ? .systemRed : .secondaryLabelColor, size: 11))
         if a.needsLogin { menu.addItem(action(T("Se connecter à Claude…", "Sign in to Claude…"), #selector(openLoginActive))) }
+        menu.addItem(action(T("Statistiques…", "Statistics…"), #selector(showStats)))
+        menu.addItem(action(T("Copier mon usage (image)", "Copy my usage (image)"), #selector(copyUsage)))
         menu.addItem(action(T("Nouvelle conversation", "New chat"), #selector(newChat), flag("hotkey", true) ? "c" : "", mods: [.control, .option, .command]))
         menu.addItem(action(T("Actualiser", "Refresh"), #selector(refreshEverything), "r"))
         menu.addItem(action(T("Ouvrir les réglages d'utilisation…", "Open usage settings…"), #selector(openUsage)))
@@ -1079,9 +1559,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
         let opt = NSMenu()
         let login = action(T("Ouvrir au démarrage du Mac", "Open at login"), #selector(toggleLogin))
         login.state = FileManager.default.fileExists(atPath: agentPath) ? .on : .off
-        let notif = action(T("Notifications", "Notifications"), #selector(toggleNotifications))
-        notif.state = flag("notifications", true) ? .on : .off
-        let hk = action(T("Raccourci ⌃⌥⌘C → nouvelle conversation", "⌃⌥⌘C shortcut → new chat"), #selector(toggleHotKey))
+        let notif = notificationsMenu()
+        let hk = action(T("Raccourcis ⌃⌥⌘C (conversation) et ⌃⌥⌘U (menu)", "Shortcuts ⌃⌥⌘C (chat) and ⌃⌥⌘U (menu)"), #selector(toggleHotKey))
         hk.state = flag("hotkey", true) ? .on : .off
         let au = action(T("Mises à jour automatiques", "Automatic updates"), #selector(toggleAutoUpdate))
         au.state = flag("autoUpdate", true) ? .on : .off
@@ -1097,8 +1576,18 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
         }
         styleItem.submenu = styleMenu
         opt.addItem(styleItem)
+        opt.addItem(radioMenu(T("Couleurs", "Colors"), themes.map { ($0.0, T($0.1, $0.2)) }, currentTheme, #selector(chooseTheme(_:))))
+        opt.addItem(radioMenu(T("Texte à côté de l'icône", "Text next to the icon"),
+                              [("pct", "42% · 18%"), ("named", T("5h 42% · 7j 18%", "5h 42% · 7d 18%")), ("countdown", T("42% · temps restant", "42% · time left")),
+                               ("remaining", T("58% restant", "58% left")), ("none", T("Icône seule", "Icon only"))],
+                              defaults.string(forKey: "textFormat") ?? "pct", #selector(chooseTextFormat(_:))))
+        opt.addItem(notif)
+        let w = action(T("Mini-widget sur le bureau", "Desktop mini widget"), #selector(toggleWidgetItem))
+        w.state = widgetPanel != nil ? .on : .off
+        opt.addItem(w)
+        opt.addItem(action(T("Revoir l'accueil…", "Show welcome again…"), #selector(showOnboarding)))
         opt.addItem(.separator())
-        [login, notif, hk, au].forEach { opt.addItem($0) }
+        [login, hk, au].forEach { opt.addItem($0) }
         optItem.submenu = opt
         menu.addItem(optItem)
         menu.addItem(.separator())
@@ -1114,6 +1603,155 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
     @objc func openUpdate() { NSWorkspace.shared.open(URL(string: latestURL ?? "https://github.com/\(repo)/releases/latest")!) }
     @objc func toggleAutoUpdate() { defaults.set(!flag("autoUpdate", true), forKey: "autoUpdate") }
     @objc func toggleNotifications() { defaults.set(!flag("notifications", true), forKey: "notifications") }
+
+    func radioMenu(_ title: String, _ options: [(String, String)], _ current: String, _ sel: Selector) -> NSMenuItem {
+        let top = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        for (id, label) in options {
+            let it = action(label, sel)
+            it.representedObject = id
+            it.state = id == current ? .on : .off
+            sub.addItem(it)
+        }
+        top.submenu = sub
+        return top
+    }
+
+    func notificationsMenu() -> NSMenuItem {
+        let top = NSMenuItem(title: T("Notifications", "Notifications"), action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        let on = action(T("Activer les notifications", "Enable notifications"), #selector(toggleNotifications))
+        on.state = flag("notifications", true) ? .on : .off
+        sub.addItem(on)
+        sub.addItem(.separator())
+        for v in [50, 75, 80, 90, 95] {
+            let it = action(String(format: T("Alerte à %d %%", "Alert at %d%%"), v), #selector(toggleThreshold(_:)))
+            it.representedObject = v
+            it.state = thresholds.contains(v) ? .on : .off
+            sub.addItem(it)
+        }
+        sub.addItem(.separator())
+        let low = action(T("Quota bientôt perdu", "Quota about to expire"), #selector(toggleLowAlert))
+        low.state = flag("lowAlert", true) ? .on : .off
+        sub.addItem(low)
+        let sum = action(T("Résumé du lundi", "Monday summary"), #selector(toggleSummary))
+        sum.state = flag("weeklySummary", true) ? .on : .off
+        sub.addItem(sum)
+        sub.addItem(.separator())
+        let until = defaults.double(forKey: "dndUntil")
+        if Date().timeIntervalSince1970 < until {
+            sub.addItem(action(String(format: T("Ne pas déranger jusqu'à %@ — réactiver", "Do not disturb until %@ — turn off"), hm(Date(timeIntervalSince1970: until))), #selector(dndOff)))
+        } else {
+            sub.addItem(action(T("Ne pas déranger pendant 1 h", "Do not disturb for 1 hour"), #selector(dndHour)))
+            sub.addItem(action(T("Ne pas déranger jusqu'à demain", "Do not disturb until tomorrow"), #selector(dndTomorrow)))
+        }
+        top.submenu = sub
+        return top
+    }
+
+    @objc func toggleThreshold(_ s: NSMenuItem) {
+        guard let v = s.representedObject as? Int else { return }
+        var t = thresholds
+        if let i = t.firstIndex(of: v) { t.remove(at: i) } else { t.append(v) }
+        defaults.set(t.sorted(), forKey: "thresholds")
+    }
+    @objc func toggleLowAlert() { defaults.set(!flag("lowAlert", true), forKey: "lowAlert") }
+    @objc func toggleSummary() { defaults.set(!flag("weeklySummary", true), forKey: "weeklySummary") }
+    @objc func dndOff() { defaults.set(0, forKey: "dndUntil") }
+    @objc func dndHour() { defaults.set(Date().timeIntervalSince1970 + 3600, forKey: "dndUntil") }
+    @objc func dndTomorrow() {
+        let t = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: Date()))!.addingTimeInterval(8 * 3600)
+        defaults.set(t.timeIntervalSince1970, forKey: "dndUntil")
+    }
+    @objc func chooseTheme(_ s: NSMenuItem) {
+        guard let id = s.representedObject as? String else { return }
+        defaults.set(id, forKey: "theme")
+        applyTheme(id)
+        render()
+    }
+    @objc func chooseTextFormat(_ s: NSMenuItem) {
+        guard let id = s.representedObject as? String else { return }
+        defaults.set(id, forKey: "textFormat")
+        setButton()
+    }
+
+    // MARK: Fenêtres : statistiques, mini-widget, accueil, image à partager
+
+    var statsWindow: NSWindow?
+    var widgetPanel: NSPanel?
+    var onboardingWindow: OnboardingWindow?
+
+    @objc func openMenu() { item.button?.performClick(nil) }
+
+    @objc func showStats() {
+        if let w = statsWindow { w.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return }
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 770), styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                         backing: .buffered, defer: false)
+        w.title = T("Statistiques — Claude Usage", "Statistics — Claude Usage")
+        w.appearance = NSAppearance(named: .darkAqua)
+        w.isReleasedWhenClosed = false
+        w.minSize = NSSize(width: 640, height: 600)
+        w.contentView = StatsView(app: self)
+        w.center()
+        statsWindow = w
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in self?.statsWindow = nil }
+        NSApp.activate(ignoringOtherApps: true)
+        w.makeKeyAndOrderFront(nil)
+    }
+
+    @objc func toggleWidgetItem() { setWidget(widgetPanel == nil) }
+
+    func setWidget(_ on: Bool) {
+        defaults.set(on, forKey: "widget")
+        if on, widgetPanel == nil {
+            let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 286, height: 64), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            p.isFloatingPanel = true
+            p.level = .floating
+            p.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
+            p.isMovableByWindowBackground = true
+            p.backgroundColor = .clear
+            p.isOpaque = false
+            p.hasShadow = true
+            p.contentView = WidgetView(app: self)
+            p.setFrameAutosaveName("ClaudeUsageWidget")
+            if !p.setFrameUsingName("ClaudeUsageWidget"), let s = NSScreen.main?.visibleFrame {
+                p.setFrameOrigin(NSPoint(x: s.maxX - 310, y: s.maxY - 88))
+            }
+            p.orderFrontRegardless()
+            widgetPanel = p
+        } else if !on, let p = widgetPanel {
+            p.close()
+            widgetPanel = nil
+        }
+    }
+
+    @objc func showOnboarding() {
+        if let w = onboardingWindow { w.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return }
+        let w = OnboardingWindow(app: self)
+        onboardingWindow = w
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
+            self?.onboardingWindow = nil
+            self?.defaults.set(true, forKey: "onboarded")
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        w.center()
+        w.makeKeyAndOrderFront(nil)
+    }
+
+    @objc func copyUsage() {
+        let img = shareCard(self)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.writeObjects([img])
+        toast(T("Image copiée", "Image copied"), T("Colle-la où tu veux (⌘V).", "Paste it anywhere (⌘V)."))
+    }
+
+    func setStyleId(_ id: String) {
+        defaults.set(id, forKey: "iconStyle")
+        updateAnimation()
+        setButton()
+    }
+
+    var loginItemOn: Bool { FileManager.default.fileExists(atPath: agentPath) }
     @objc func toggleHotKey() { let on = !flag("hotkey", true); defaults.set(on, forKey: "hotkey"); setHotKey(on) }
 
     @objc func copyDiag() {

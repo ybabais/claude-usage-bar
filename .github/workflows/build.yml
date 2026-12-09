@@ -65,6 +65,7 @@ jobs:
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
           cp macos/Info.plist "$APP/Contents/Info.plist"
           cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+          cp -R i18n "$APP/Contents/Resources/i18n"
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
           for arch in arm64 x86_64; do
             if ! xcrun swiftc -O -target $arch-apple-macos12 macos/main.swift -o build/ClaudeUsage-$arch -framework AppKit -framework WebKit -framework UserNotifications -framework Carbon 2> build/swift-$arch.log; then
@@ -182,6 +183,7 @@ jobs:
           mkdir -p $R/DEBIAN $R/usr/lib/claude-usage-bar $R/usr/bin $R/usr/share/applications $R/usr/share/icons/hicolor/256x256/apps
           sed "s/^VERSION = \"0.0.0\"/VERSION = \"$V\"/" linux/claude_usage.py > $R/usr/lib/claude-usage-bar/claude_usage.py
           cp linux/launcher.sh $R/usr/bin/claude-usage-bar
+          cp -r i18n $R/usr/lib/claude-usage-bar/i18n
           sed -i 's#@APP@#/usr/lib/claude-usage-bar/claude_usage.py#' $R/usr/bin/claude-usage-bar
           chmod 755 $R/usr/bin/claude-usage-bar
           cp linux/claude-usage-bar.desktop $R/usr/share/applications/

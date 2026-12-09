@@ -61,11 +61,14 @@ if LANG not in ("fr", "en", "es", "de", "pt"):
 FR = LANG == "fr"
 _TR = {}
 if LANG in ("es", "de", "pt"):
-    try:
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n", LANG + ".json"), encoding="utf-8") as _f:
-            _TR = json.load(_f)
-    except (OSError, ValueError):
-        _TR = {}
+    _here = os.path.dirname(os.path.abspath(__file__))
+    for _d in (os.path.join(_here, "i18n"), os.path.join(_here, "..", "i18n")):   # installé, puis depuis le dépôt
+        try:
+            with open(os.path.join(_d, LANG + ".json"), encoding="utf-8") as _f:
+                _TR = json.load(_f)
+            break
+        except (OSError, ValueError):
+            continue
 
 
 def T(fr, en):

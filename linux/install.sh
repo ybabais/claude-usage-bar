@@ -28,6 +28,7 @@ fi
 
 mkdir -p "$APPDIR" "$(dirname "$BIN")" "$HOME/.local/share/applications" "$HOME/.local/share/icons/hicolor/256x256/apps"
 cp "$DIR/claude_usage.py" "$APPDIR/claude_usage.py"
+mkdir -p "$APPDIR/i18n" && cp "$DIR/../i18n/"*.json "$APPDIR/i18n/" 2>/dev/null || true
 cp "$DIR/claude-usage-bar.png" "$HOME/.local/share/icons/hicolor/256x256/apps/claude-usage-bar.png"
 sed "s#@APP@#$APPDIR/claude_usage.py#" "$DIR/launcher.sh" > "$BIN"
 chmod +x "$BIN"

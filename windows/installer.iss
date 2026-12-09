@@ -60,6 +60,7 @@ Name: "startup"; Description: "{cm:StartupTask}"
 
 [Files]
 Source: "build\ClaudeUsage.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\i18n\*.json"; DestDir: "{app}\i18n"; Flags: ignoreversion
 Source: "build\Microsoft.Web.WebView2.Core.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "build\Microsoft.Web.WebView2.WinForms.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "build\loaders\arm64\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion; Check: IsArm64

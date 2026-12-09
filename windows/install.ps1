@@ -27,6 +27,8 @@ $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6
         elseif ([Environment]::Is64BitOperatingSystem) { 'win-x64' } else { 'win-x86' }
 Copy-Item (Join-Path $lib.FullName 'Microsoft.Web.WebView2.Core.dll'), (Join-Path $lib.FullName 'Microsoft.Web.WebView2.WinForms.dll') $dest -Force
 Copy-Item (Join-Path $pkg "runtimes\$arch\native\WebView2Loader.dll") $dest -Force
+New-Item -ItemType Directory -Force (Join-Path $dest 'i18n') | Out-Null
+Copy-Item (Join-Path $src '..\i18n\*.json') (Join-Path $dest 'i18n') -Force
 
 Write-Host "-> Compilation..."
 $appVer = if ($env:VERSION) { $env:VERSION } else { '0.0.0' }
