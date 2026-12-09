@@ -503,6 +503,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
             self?.refreshAll(); self?.refreshCode(); self?.checkStatus()
         })
         timers.append(Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.render() })
+        updateAnimation()
         timers.append(Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in self?.checkUpdate() })
     }
 
@@ -808,33 +809,138 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
 
     // MARK: Barre de menus
 
-    // Double jauge : anneau extérieur = semaine (bleu), anneau intérieur = session 5 h (orange).
-    func rings(session: Double?, week: Double?, badge: NSColor?) -> NSImage {
-        let img = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { rect in
-            let c = NSPoint(x: rect.midX, y: rect.midY)
-            let w: CGFloat = 2.8
-            func ring(_ r: CGFloat, _ pct: Double?, _ color: NSColor) {
-                let bg = NSBezierPath(); bg.appendArc(withCenter: c, radius: r, startAngle: 0, endAngle: 360)
-                bg.lineWidth = w; NSColor.secondaryLabelColor.withAlphaComponent(0.35).setStroke(); bg.stroke()
-                guard let p = pct else { return }
-                let f = CGFloat(max(0.04, min(1, p / 100)))
-                let fg = NSBezierPath(); fg.appendArc(withCenter: c, radius: r, startAngle: 90, endAngle: 90 - 360 * f, clockwise: true)
-                fg.lineWidth = w; fg.lineCapStyle = .round; color.setStroke(); fg.stroke()
+    // Icône dessinée sur une grille de 32 × 32 (repère retourné : y vers le bas), selon le style choisi.
+    func icon(_ style: String, session p5: Double?, week p7: Double?, badge: NSColor?, phase: CGFloat) -> NSImage {
+        let img = NSImage(size: NSSize(width: 20, height: 20), flipped: true) { rect in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            ctx.scaleBy(x: rect.width / 32, y: rect.height / 32)
+            let fg = NSColor.labelColor
+            let tr = NSColor.labelColor.withAlphaComponent(0.3)
+            func f(_ p: Double?) -> CGFloat { CGFloat(max(0, min(1, (p ?? 0) / 100))) }
+            let f5 = f(p5), f7 = f(p7)
+            let c5: NSColor = (p5 ?? 0) >= 90 ? .systemRed : (p5 ?? 0) >= 70 ? .systemOrange : sessionColor
+            // Arc en degrés, 0° = droite, sens horaire (comme en SVG).
+            func arc(_ c: NSColor, _ w: CGFloat, _ r: CGFloat, _ start: CGFloat, _ sweep: CGFloat, round: Bool, cx: CGFloat = 16, cy: CGFloat = 16) {
+                guard sweep > 0 else { return }
+                let path = NSBezierPath()
+                let n = max(8, Int(sweep / 6))
+                for i in 0...n {
+                    let a = (start + sweep * CGFloat(i) / CGFloat(n)) * .pi / 180
+                    let pt = NSPoint(x: cx + r * cos(a), y: cy + r * sin(a))
+                    if i == 0 { path.move(to: pt) } else { path.line(to: pt) }
+                }
+                path.lineWidth = w
+                path.lineCapStyle = round ? .round : .butt
+                path.lineJoinStyle = .round
+                c.setStroke()
+                path.stroke()
             }
-            ring(8.4, week, weekColor)
-            ring(4.0, session, sessionColor)
-            if let b = badge { b.setFill(); NSBezierPath(ovalIn: NSRect(x: 14, y: 14, width: 6, height: 6)).fill() }
+            func rrect(_ c: NSColor, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: CGFloat) {
+                c.setFill()
+                NSBezierPath(roundedRect: NSRect(x: x, y: y, width: w, height: h), xRadius: min(r, w / 2, h / 2), yRadius: min(r, w / 2, h / 2)).fill()
+            }
+            switch style {
+            case "pie":
+                arc(tr, 3.5, 14, 0, 360, round: false)
+                if p7 != nil { arc(weekColor, 3.5, 14, -90, 360 * max(0.04, f7), round: true) }
+                tr.setFill(); NSBezierPath(ovalIn: NSRect(x: 6.5, y: 6.5, width: 19, height: 19)).fill()
+                if p5 != nil && f5 > 0 {
+                    let path = NSBezierPath()
+                    path.move(to: NSPoint(x: 16, y: 16))
+                    let n = max(4, Int(360 * f5 / 6))
+                    for i in 0...n {
+                        let a = (-90 + 360 * f5 * CGFloat(i) / CGFloat(n)) * .pi / 180
+                        path.line(to: NSPoint(x: 16 + 9.5 * cos(a), y: 16 + 9.5 * sin(a)))
+                    }
+                    path.close()
+                    c5.setFill(); path.fill()
+                }
+            case "bars":
+                rrect(tr, 2, 2, 12, 28, 3); rrect(tr, 18, 2, 12, 28, 3)
+                if p5 != nil { let h = max(2, 28 * f5); rrect(c5, 2, 30 - h, 12, h, 3) }
+                if p7 != nil { let h = max(2, 28 * f7); rrect(weekColor, 18, 30 - h, 12, h, 3) }
+            case "water":
+                tr.setFill(); NSBezierPath(ovalIn: NSRect(x: 4, y: 4, width: 24, height: 24)).fill()
+                if p5 != nil {
+                    let level = 3 + 26 * (1 - f5)
+                    let wave = NSBezierPath()
+                    for x in 0...32 {
+                        let y = level + 1.4 * sin(CGFloat(x) / 32 * 2 * .pi * 1.5 + phase)
+                        if x == 0 { wave.move(to: NSPoint(x: 0, y: y)) } else { wave.line(to: NSPoint(x: CGFloat(x), y: y)) }
+                    }
+                    wave.line(to: NSPoint(x: 32, y: 32)); wave.line(to: NSPoint(x: 0, y: 32)); wave.close()
+                    NSGraphicsContext.saveGraphicsState()
+                    NSBezierPath(ovalIn: NSRect(x: 4, y: 4, width: 24, height: 24)).addClip()
+                    c5.setFill(); wave.fill()
+                    NSGraphicsContext.restoreGraphicsState()
+                }
+                arc(tr, 2.6, 14.6, 0, 360, round: false)
+                if p7 != nil { arc(weekColor, 2.6, 14.6, -90, 360 * max(0.04, f7), round: true) }
+            case "classic":
+                let green = NSColor(srgbRed: 0.275, green: 0.745, blue: 0.431, alpha: 1)
+                arc(green, 4, 13, 135, 270 * 0.7, round: false)
+                arc(.systemOrange, 4, 13, 135 + 270 * 0.7, 270 * 0.2, round: false)
+                arc(.systemRed, 4, 13, 135 + 270 * 0.9, 270 * 0.1, round: false)
+                for i in 0...10 {
+                    let a = (135 + 27 * CGFloat(i)) * .pi / 180
+                    let tick = NSBezierPath()
+                    tick.move(to: NSPoint(x: 16 + 8.6 * cos(a), y: 16 + 8.6 * sin(a)))
+                    tick.line(to: NSPoint(x: 16 + 10.4 * cos(a), y: 16 + 10.4 * sin(a)))
+                    tick.lineWidth = i % 5 == 0 ? 1.6 : 1
+                    tr.setStroke(); tick.stroke()
+                }
+                let a = (135 + 270 * f5) * .pi / 180
+                let needle = NSBezierPath()
+                needle.move(to: NSPoint(x: 16, y: 16))
+                needle.line(to: NSPoint(x: 16 + 11.5 * cos(a), y: 16 + 11.5 * sin(a)))
+                needle.lineWidth = 2.6; needle.lineCapStyle = .round
+                fg.setStroke(); needle.stroke()
+                fg.setFill(); NSBezierPath(ovalIn: NSRect(x: 13.2, y: 13.2, width: 5.6, height: 5.6)).fill()
+                rrect(tr, 5, 27.5, 22, 3.2, 1.6)
+                if p7 != nil { rrect(weekColor, 5, 27.5, max(3, 22 * f7), 3.2, 1.6) }
+            default: // rings
+                arc(tr, 4.5, 13, 0, 360, round: false)
+                if p7 != nil { arc(weekColor, 4.5, 13, -90, 360 * max(0.04, f7), round: true) }
+                arc(tr, 4.5, 6.4, 0, 360, round: false)
+                if p5 != nil { arc(sessionColor, 4.5, 6.4, -90, 360 * max(0.04, f5), round: true) }
+            }
+            if let b = badge { b.setFill(); NSBezierPath(ovalIn: NSRect(x: 22, y: 0, width: 10, height: 10)).fill() }
             return true
         }
         img.isTemplate = false
         return img
     }
 
+    var iconStyle: String { defaults.string(forKey: "iconStyle") ?? "rings" }
+    var wavePhase: CGFloat = 0
+    var animTimer: Timer?
+
+    func updateAnimation() {
+        if iconStyle == "water" {
+            if animTimer == nil {
+                animTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
+                    guard let self = self else { return }
+                    self.wavePhase += 0.35
+                    self.setButton()
+                }
+            }
+        } else {
+            animTimer?.invalidate(); animTimer = nil
+        }
+    }
+
+    @objc func chooseStyle(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        defaults.set(id, forKey: "iconStyle")
+        updateAnimation()
+        setButton()
+    }
+
     func setButton() {
         guard let b = item.button else { return }
         let a = active!
         let badge: NSColor? = (statusIndicator != "" && statusIndicator != "none") ? .systemOrange : (latestVersion != nil ? weekColor : nil)
-        b.image = rings(session: a.p5?.pct, week: a.p7?.pct, badge: badge)
+        b.image = icon(iconStyle, session: a.p5?.pct, week: a.p7?.pct, badge: badge, phase: wavePhase)
         b.imagePosition = .imageLeading
         var attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)]
         if max(a.p5?.pct ?? 0, a.p7?.pct ?? 0) >= 90 { attrs[.foregroundColor] = NSColor.systemRed }
@@ -979,6 +1085,19 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
         hk.state = flag("hotkey", true) ? .on : .off
         let au = action(T("Mises à jour automatiques", "Automatic updates"), #selector(toggleAutoUpdate))
         au.state = flag("autoUpdate", true) ? .on : .off
+        let styleItem = NSMenuItem(title: T("Style de l'icône", "Icon style"), action: nil, keyEquivalent: "")
+        let styleMenu = NSMenu()
+        for (id, fr, en) in [("rings", "Anneaux", "Rings"), ("pie", "Camembert", "Pie"), ("bars", "Deux barres", "Two bars"),
+                             ("water", "Niveau d'eau (animé)", "Water level (animated)"), ("classic", "Compteur de vitesse", "Speedometer")] {
+            let it = action(T(fr, en), #selector(chooseStyle(_:)))
+            it.representedObject = id
+            it.state = iconStyle == id ? .on : .off
+            it.image = icon(id, session: 42, week: 18, badge: nil, phase: 0)
+            styleMenu.addItem(it)
+        }
+        styleItem.submenu = styleMenu
+        opt.addItem(styleItem)
+        opt.addItem(.separator())
         [login, notif, hk, au].forEach { opt.addItem($0) }
         optItem.submenu = opt
         menu.addItem(optItem)

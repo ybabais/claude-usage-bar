@@ -23,7 +23,8 @@ jobs:
   meta:
     # In the private development repository, build only on demand (Actions → Run workflow),
     # to save the free Actions minutes; the public repository builds on every push.
-    if: github.repository == 'ybabais/claude-usage-bar' || github.event_name == 'workflow_dispatch'
+    # ...or when a commit message contains [ci] (used to check a change before publishing it).
+    if: github.repository == 'ybabais/claude-usage-bar' || github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ci]')
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
@@ -74,6 +75,12 @@ jobs:
           done
           lipo -create build/ClaudeUsage-arm64 build/ClaudeUsage-x86_64 -output "$APP/Contents/MacOS/ClaudeUsage"
           codesign --force --deep --sign - "$APP"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: errors-macos
+          path: build/swift-*.log
+          if-no-files-found: ignore
       - name: Build .dmg
         run: |
           mkdir -p dmg dist
@@ -102,9 +109,16 @@ jobs:
           $code = $LASTEXITCODE
           $log | ForEach-Object { "$_" }
           if ($code -ne 0) {
+            $log | Out-File windows-errors.txt
             $log | Select-String 'error CS' | Select-Object -First 40 | ForEach-Object { "::error::$($_.Line)" }
             exit 1
           }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: errors-windows
+          path: windows-errors.txt
+          if-no-files-found: ignore
       - name: Collect WebView2 loaders for every architecture
         shell: pwsh
         run: |
@@ -230,3 +244,29 @@ jobs:
           body_path: .github/RELEASE_NOTES.md
           generate_release_notes: true
           make_latest: true
+
+  # Private repository only: writes the build result (and compiler errors) to the ci-status branch.
+  report:
+    needs: [meta, macos, windows, linux]
+    if: always() && github.repository != 'ybabais/claude-usage-bar' && needs.meta.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: errors-*
+          path: out
+          merge-multiple: true
+      - name: Publish the result to the ci-status branch
+        run: |
+          mkdir -p out
+          printf 'commit: %s\nmacos: %s\nwindows: %s\nlinux: %s\n' "$GITHUB_SHA" "${{ needs.macos.result }}" "${{ needs.windows.result }}" "${{ needs.linux.result }}" > out/status.txt
+          cat out/status.txt
+          cd out
+          git init -q
+          git checkout -q -b ci-status
+          git add -A
+          git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "CI $GITHUB_SHA"
+          git push -fq "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ci-status

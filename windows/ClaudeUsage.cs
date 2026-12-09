@@ -454,14 +454,19 @@ namespace ClaudeUsage
         public string LatestVersion, LatestUrl;
         public string StatusIndicator = "", StatusText;
 
-        ToolStripMenuItem statusItem, connectItem, updateItem, accountsMenu, numberItem, startupItem, pinItem, notifItem, hotkeyItem, autoUpdateItem;
-        bool numberMode;
+        ToolStripMenuItem statusItem, connectItem, updateItem, accountsMenu, styleMenu, startupItem, pinItem, notifItem, hotkeyItem, autoUpdateItem;
+        string iconStyle;
+        float wavePhase;
+        readonly Timer animTimer = new Timer();
 
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
         public TrayApp()
         {
-            numberMode = Settings.Flag("NumberIcon", false);
+            iconStyle = Settings.Get("IconStyle") ?? "bars";
+            animTimer.Interval = 120;
+            animTimer.Tick += (s, e) => { wavePhase += 0.35f; UpdateIcon(); };
+            if (iconStyle == "water") animTimer.Start();
             LoadAccounts();
             BuildMenu();
             tray.ContextMenuStrip = ctx;
@@ -934,12 +939,14 @@ namespace ClaudeUsage
             connectItem = Item(L.T("Se connecter à Claude…", "Sign in to Claude…"), () => OpenLogin(Active));
             updateItem = Item("", OpenUpdate);
             accountsMenu = new ToolStripMenuItem(L.T("Comptes", "Accounts"));
-            numberItem = Item(L.T("Afficher le pourcentage dans l'icône", "Show percentage in icon"), () =>
+            styleMenu = new ToolStripMenuItem(L.T("Style de l'icône", "Icon style"));
+            foreach (var st in IconStyles.All)
             {
-                numberMode = !numberMode;
-                Settings.SetFlag("NumberIcon", numberMode);
-                UpdateIcon();
-            });
+                string id = st[0];
+                var it = Item(L.T(st[1], st[2]), () => SetStyle(id));
+                it.Tag = id;
+                styleMenu.DropDownItems.Add(it);
+            }
             pinItem = Item(L.T("Toujours afficher dans la barre des tâches", "Always show on the taskbar"), () => SetPinned(!IsPinned()));
             startupItem = Item(L.T("Lancer au démarrage de Windows", "Start with Windows"), ToggleStartup);
             notifItem = Item(L.T("Notifications", "Notifications"), () => Settings.SetFlag("Notifications", !Settings.Flag("Notifications", true)));
@@ -951,7 +958,7 @@ namespace ClaudeUsage
             });
             autoUpdateItem = Item(L.T("Mises à jour automatiques", "Automatic updates"), () => Settings.SetFlag("AutoUpdate", !Settings.Flag("AutoUpdate", true)));
             var options = new ToolStripMenuItem(L.T("Options", "Options"));
-            options.DropDownItems.AddRange(new ToolStripItem[] { numberItem, pinItem, startupItem, notifItem, hotkeyItem, autoUpdateItem });
+            options.DropDownItems.AddRange(new ToolStripItem[] { styleMenu, pinItem, startupItem, notifItem, hotkeyItem, autoUpdateItem });
 
             ctx.Items.Add(statusItem);
             ctx.Items.Add(connectItem);
@@ -971,7 +978,7 @@ namespace ClaudeUsage
             ctx.Items.Add(Item(L.T("Quitter Claude Usage", "Quit Claude Usage"), Quit));
             ctx.Opening += (s, e) =>
             {
-                numberItem.Checked = numberMode;
+                foreach (ToolStripMenuItem it in styleMenu.DropDownItems) it.Checked = (string)it.Tag == iconStyle;
                 startupItem.Checked = StartupEnabled();
                 notifItem.Checked = Settings.Flag("Notifications", true);
                 hotkeyItem.Checked = Settings.Flag("HotKey", true);
@@ -1044,6 +1051,14 @@ namespace ClaudeUsage
             if (flyout.Visible) flyout.Relayout();
         }
 
+        void SetStyle(string id)
+        {
+            iconStyle = id;
+            Settings.Set("IconStyle", id);
+            if (id == "water") animTimer.Start(); else animTimer.Stop();
+            UpdateIcon();
+        }
+
         void UpdateIcon()
         {
             var a = Active;
@@ -1054,20 +1069,12 @@ namespace ClaudeUsage
                 {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.Clear(Color.Transparent);
-                    bool dark = Theme.TaskbarDark;
-                    Color track = dark ? Color.FromArgb(95, 255, 255, 255) : Color.FromArgb(75, 0, 0, 0);
-                    if (numberMode && a.P5 != null && a.P5.Pct.HasValue)
-                        DrawNumber(g, size, a.P5.Pct.Value, a.P7, dark, track);
-                    else
-                    {
-                        float w = size * 0.14f;
-                        Ring(g, size, size / 2f - w / 2f - 0.5f, w, a.P7, Theme.Week, track);
-                        Ring(g, size, size * 0.2f, w, a.P5, Theme.Session, track);
-                    }
+                    IconStyles.Draw(g, size, iconStyle, a.P5 == null ? null : a.P5.Pct, a.P7 == null ? null : a.P7.Pct, Theme.TaskbarDark, wavePhase);
                     if (LatestVersion != null || (StatusIndicator != "" && StatusIndicator != "none"))
                     {
                         // Petit point : orange si incident Claude, bleu si mise à jour disponible.
-                        float d = Math.Max(4, size * 0.32f);
+                        g.ResetTransform();
+                        float d = Math.Max(4, size * 0.3f);
                         Color c = StatusIndicator != "" && StatusIndicator != "none" ? Theme.Warn : Theme.Week;
                         using (var b = new SolidBrush(c)) g.FillEllipse(b, size - d, 0, d, d);
                     }
@@ -1077,53 +1084,6 @@ namespace ClaudeUsage
                 if (iconHandle != IntPtr.Zero) Native.DestroyIcon(iconHandle);
                 iconHandle = h;
             }
-        }
-
-        static void Ring(Graphics g, int size, float r, float w, Period p, Color c, Color track)
-        {
-            float cx = size / 2f;
-            var rect = new RectangleF(cx - r, cx - r, 2 * r, 2 * r);
-            using (var pen = new Pen(track, w)) g.DrawEllipse(pen, rect);
-            if (p == null || !p.Pct.HasValue) return;
-            float sweep = (float)(360 * Math.Max(0.04, Math.Min(1, p.Pct.Value / 100)));
-            using (var pen = new Pen(c, w))
-            {
-                pen.StartCap = LineCap.Round;
-                pen.EndCap = LineCap.Round;
-                g.DrawArc(pen, rect, -90, sweep);
-            }
-        }
-
-        static void DrawNumber(Graphics g, int size, double p5, Period p7, bool dark, Color track)
-        {
-            string text = Math.Round(Math.Min(100, Math.Max(0, p5))).ToString(CultureInfo.InvariantCulture);
-            float bh = Math.Max(2f, (float)Math.Round(size * 0.16f));
-            float gap = Math.Max(1f, size * 0.06f);
-            var area = new RectangleF(0, 0, size, size - bh - gap);
-            Color c = p5 >= 90 ? Theme.Hot : (dark ? Color.White : Color.Black);
-            using (var path = new GraphicsPath())
-            using (var fam = new FontFamily("Segoe UI"))
-            {
-                path.AddString(text, fam, (int)FontStyle.Bold, 100f, new PointF(0, 0), StringFormat.GenericTypographic);
-                RectangleF b = path.GetBounds();
-                if (b.Width > 0 && b.Height > 0)
-                {
-                    float scale = Math.Min(area.Width / b.Width, area.Height / b.Height);
-                    using (var m = new Matrix())
-                    {
-                        m.Translate(area.X + (area.Width - b.Width * scale) / 2f, area.Y + (area.Height - b.Height * scale) / 2f);
-                        m.Scale(scale, scale);
-                        m.Translate(-b.X, -b.Y);
-                        path.Transform(m);
-                    }
-                    using (var br = new SolidBrush(c)) g.FillPath(br, path);
-                }
-            }
-            float y = size - bh;
-            using (var br = new SolidBrush(track)) g.FillRectangle(br, 0, y, size, bh);
-            if (p7 != null && p7.Pct.HasValue)
-                using (var br = new SolidBrush(Theme.Week))
-                    g.FillRectangle(br, 0, y, (float)(size * Math.Max(0.08, Math.Min(1, p7.Pct.Value / 100))), bh);
         }
 
         // ---- Icône toujours visible (Windows 11) ----
@@ -1223,6 +1183,125 @@ namespace ClaudeUsage
             hotkey.Dispose();
             if (iconHandle != IntPtr.Zero) Native.DestroyIcon(iconHandle);
             ExitThread();
+        }
+    }
+
+    // ---------------------------------------------------------------- Styles de l'icône (dessinés sur une grille de 32 × 32)
+
+    static class IconStyles
+    {
+        public static readonly string[][] All =
+        {
+            new[] { "rings", "Anneaux", "Rings" },
+            new[] { "pie", "Camembert", "Pie" },
+            new[] { "bars", "Deux barres", "Two bars" },
+            new[] { "water", "Niveau d'eau (animé)", "Water level (animated)" },
+            new[] { "classic", "Compteur de vitesse", "Speedometer" },
+        };
+
+        static readonly Color Green = Color.FromArgb(70, 190, 110);
+
+        static Color Level(double p) { return p >= 90 ? Theme.Hot : p >= 70 ? Theme.Warn : Theme.Session; }
+
+        static void Arc(Graphics g, Color c, float w, float cx, float cy, float r, float start, float sweep, bool round)
+        {
+            if (sweep <= 0) return;
+            using (var pen = new Pen(c, w))
+            {
+                if (round) { pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round; }
+                g.DrawArc(pen, cx - r, cy - r, 2 * r, 2 * r, start, Math.Min(359.99f, sweep));
+            }
+        }
+
+        static void Fill(Graphics g, Color c, GraphicsPath path) { using (var b = new SolidBrush(c)) g.FillPath(b, path); }
+
+        static GraphicsPath RoundRect(float x, float y, float w, float h, float r)
+        {
+            var path = new GraphicsPath();
+            r = Math.Min(r, Math.Min(w, h) / 2);
+            if (r <= 0.01f) { path.AddRectangle(new RectangleF(x, y, w, h)); return path; }
+            float d = 2 * r;
+            path.AddArc(x, y, d, d, 180, 90);
+            path.AddArc(x + w - d, y, d, d, 270, 90);
+            path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+            path.AddArc(x, y + h - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        static float F(double? p) { return p.HasValue ? (float)Math.Max(0, Math.Min(1, p.Value / 100)) : 0f; }
+
+        public static void Draw(Graphics g, int size, string style, double? p5, double? p7, bool dark, float phase)
+        {
+            g.ScaleTransform(size / 32f, size / 32f);
+            Color fg = dark ? Color.White : Color.Black;
+            Color tr = dark ? Color.FromArgb(77, 255, 255, 255) : Color.FromArgb(56, 0, 0, 0);
+            float f5 = F(p5), f7 = F(p7);
+            Color c5 = Level(p5 ?? 0);
+            switch (style)
+            {
+                case "pie":
+                    Arc(g, tr, 3.5f, 16, 16, 14, 0, 360, false);
+                    if (p7.HasValue) Arc(g, Theme.Week, 3.5f, 16, 16, 14, -90, 360 * Math.Max(0.04f, f7), true);
+                    using (var b = new SolidBrush(tr)) g.FillEllipse(b, 6.5f, 6.5f, 19, 19);
+                    if (p5.HasValue && f5 > 0) using (var b = new SolidBrush(c5)) g.FillPie(b, 6.5f, 6.5f, 19, 19, -90, Math.Min(360f, 360 * f5));
+                    break;
+                case "bars":
+                    using (var path = RoundRect(2, 2, 12, 28, 3)) Fill(g, tr, path);
+                    using (var path = RoundRect(18, 2, 12, 28, 3)) Fill(g, tr, path);
+                    if (p5.HasValue) { float h = Math.Max(2, 28 * f5); using (var path = RoundRect(2, 30 - h, 12, h, 3)) Fill(g, c5, path); }
+                    if (p7.HasValue) { float h = Math.Max(2, 28 * f7); using (var path = RoundRect(18, 30 - h, 12, h, 3)) Fill(g, Theme.Week, path); }
+                    break;
+                case "water":
+                    using (var b = new SolidBrush(tr)) g.FillEllipse(b, 4, 4, 24, 24);
+                    if (p5.HasValue)
+                    {
+                        float level = 3 + 26 * (1 - f5);
+                        var pts = new List<PointF>();
+                        for (int x = 0; x <= 32; x++)
+                            pts.Add(new PointF(x, level + 1.4f * (float)Math.Sin(x / 32.0 * 2 * Math.PI * 1.5 + phase)));
+                        pts.Add(new PointF(32, 32));
+                        pts.Add(new PointF(0, 32));
+                        using (var clip = new GraphicsPath())
+                        using (var wave = new GraphicsPath())
+                        {
+                            clip.AddEllipse(4, 4, 24, 24);
+                            wave.AddPolygon(pts.ToArray());
+                            var old = g.Clip;
+                            g.SetClip(clip);
+                            Fill(g, c5, wave);
+                            g.Clip = old;
+                        }
+                    }
+                    Arc(g, tr, 2.6f, 16, 16, 14.6f, 0, 360, false);
+                    if (p7.HasValue) Arc(g, Theme.Week, 2.6f, 16, 16, 14.6f, -90, 360 * Math.Max(0.04f, f7), true);
+                    break;
+                case "classic":
+                    Arc(g, Green, 4, 16, 16, 13, 135, 270 * 0.7f, false);
+                    Arc(g, Theme.Warn, 4, 16, 16, 13, 135 + 270 * 0.7f, 270 * 0.2f, false);
+                    Arc(g, Theme.Hot, 4, 16, 16, 13, 135 + 270 * 0.9f, 270 * 0.1f, false);
+                    for (int i = 0; i <= 10; i++)
+                    {
+                        double a = (135 + 27 * i) * Math.PI / 180;
+                        using (var pen = new Pen(tr, i % 5 == 0 ? 1.6f : 1f))
+                            g.DrawLine(pen, 16 + 8.6f * (float)Math.Cos(a), 16 + 8.6f * (float)Math.Sin(a), 16 + 10.4f * (float)Math.Cos(a), 16 + 10.4f * (float)Math.Sin(a));
+                    }
+                    {
+                        double a = (135 + 270 * f5) * Math.PI / 180;
+                        using (var pen = new Pen(fg, 2.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                            g.DrawLine(pen, 16, 16, 16 + 11.5f * (float)Math.Cos(a), 16 + 11.5f * (float)Math.Sin(a));
+                        using (var b = new SolidBrush(fg)) g.FillEllipse(b, 13.2f, 13.2f, 5.6f, 5.6f);
+                    }
+                    using (var path = RoundRect(5, 27.5f, 22, 3.2f, 1.6f)) Fill(g, tr, path);
+                    if (p7.HasValue) using (var path = RoundRect(5, 27.5f, Math.Max(3, 22 * f7), 3.2f, 1.6f)) Fill(g, Theme.Week, path);
+                    break;
+                default: // rings
+                    Arc(g, tr, 4.5f, 16, 16, 13, 0, 360, false);
+                    if (p7.HasValue) Arc(g, Theme.Week, 4.5f, 16, 16, 13, -90, 360 * Math.Max(0.04f, f7), true);
+                    Arc(g, tr, 4.5f, 16, 16, 6.4f, 0, 360, false);
+                    if (p5.HasValue) Arc(g, Theme.Session, 4.5f, 16, 16, 6.4f, -90, 360 * Math.Max(0.04f, f5), true);
+                    break;
+            }
         }
     }
 

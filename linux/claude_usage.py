@@ -419,6 +419,127 @@ def in_thread(fn, done):
     threading.Thread(target=run, daemon=True).start()
 
 
+# ------------------------------------------------------------------ Styles de l'icône (grille de 32 × 32)
+
+ORANGE, BLUE = (0.851, 0.467, 0.341), (0.357, 0.553, 0.937)
+GREEN, AMBER, RED = (0.275, 0.745, 0.431), (0.961, 0.651, 0.137), (1.0, 0.353, 0.314)
+
+
+def _level(p):
+    return RED if (p or 0) >= 90 else AMBER if (p or 0) >= 70 else ORANGE
+
+
+def draw_icon(path, style, p5, p7, badge, phase):
+    size = 64
+    s = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
+    c = cairo.Context(s)
+    c.scale(size / 32, size / 32)
+    fg, tr = (1, 1, 1, 1), (1, 1, 1, 0.32)
+    f5 = max(0, min(1, (p5 or 0) / 100))
+    f7 = max(0, min(1, (p7 or 0) / 100))
+    rad = math.radians
+
+    def arc(rgb, w, r, start, sweep, rnd, alpha=1.0):
+        if sweep <= 0:
+            return
+        c.set_line_width(w)
+        c.set_line_cap(cairo.LINE_CAP_ROUND if rnd else cairo.LINE_CAP_BUTT)
+        c.set_source_rgba(*(rgb[:3] + (alpha,)) if len(rgb) == 3 else rgb)
+        c.new_path()
+        c.arc(16, 16, r, rad(start), rad(start + min(359.99, sweep)))
+        c.stroke()
+
+    def rrect(rgba, x, y, w, h, r):
+        r = min(r, w / 2, h / 2)
+        c.new_path()
+        c.arc(x + w - r, y + r, r, rad(-90), 0)
+        c.arc(x + w - r, y + h - r, r, 0, rad(90))
+        c.arc(x + r, y + h - r, r, rad(90), rad(180))
+        c.arc(x + r, y + r, r, rad(180), rad(270))
+        c.close_path()
+        c.set_source_rgba(*(rgba + (1,)) if len(rgba) == 3 else rgba)
+        c.fill()
+
+    if style == "pie":
+        arc(tr, 3.5, 14, 0, 360, False)
+        if p7 is not None:
+            arc(BLUE, 3.5, 14, -90, 360 * max(0.04, f7), True)
+        c.set_source_rgba(*tr)
+        c.arc(16, 16, 9.5, 0, 2 * math.pi)
+        c.fill()
+        if p5 is not None and f5 > 0:
+            c.set_source_rgb(*_level(p5))
+            c.move_to(16, 16)
+            c.arc(16, 16, 9.5, rad(-90), rad(-90 + 360 * f5))
+            c.close_path()
+            c.fill()
+    elif style == "bars":
+        rrect(tr, 2, 2, 12, 28, 3)
+        rrect(tr, 18, 2, 12, 28, 3)
+        if p5 is not None:
+            h = max(2, 28 * f5)
+            rrect(_level(p5), 2, 30 - h, 12, h, 3)
+        if p7 is not None:
+            h = max(2, 28 * f7)
+            rrect(BLUE, 18, 30 - h, 12, h, 3)
+    elif style == "water":
+        c.set_source_rgba(*tr)
+        c.arc(16, 16, 12, 0, 2 * math.pi)
+        c.fill()
+        if p5 is not None:
+            level = 3 + 26 * (1 - f5)
+            c.save()
+            c.arc(16, 16, 12, 0, 2 * math.pi)
+            c.clip()
+            c.move_to(0, level + 1.4 * math.sin(phase))
+            for x in range(1, 33):
+                c.line_to(x, level + 1.4 * math.sin(x / 32 * 2 * math.pi * 1.5 + phase))
+            c.line_to(32, 32)
+            c.line_to(0, 32)
+            c.close_path()
+            c.set_source_rgb(*_level(p5))
+            c.fill()
+            c.restore()
+        arc(tr, 2.6, 14.6, 0, 360, False)
+        if p7 is not None:
+            arc(BLUE, 2.6, 14.6, -90, 360 * max(0.04, f7), True)
+    elif style == "classic":
+        arc(GREEN, 4, 13, 135, 270 * 0.7, False)
+        arc(AMBER, 4, 13, 135 + 270 * 0.7, 270 * 0.2, False)
+        arc(RED, 4, 13, 135 + 270 * 0.9, 270 * 0.1, False)
+        c.set_source_rgba(*tr)
+        for i in range(11):
+            a = rad(135 + 27 * i)
+            c.set_line_width(1.6 if i % 5 == 0 else 1)
+            c.move_to(16 + 8.6 * math.cos(a), 16 + 8.6 * math.sin(a))
+            c.line_to(16 + 10.4 * math.cos(a), 16 + 10.4 * math.sin(a))
+            c.stroke()
+        a = rad(135 + 270 * f5)
+        c.set_source_rgba(*fg)
+        c.set_line_width(2.6)
+        c.set_line_cap(cairo.LINE_CAP_ROUND)
+        c.move_to(16, 16)
+        c.line_to(16 + 11.5 * math.cos(a), 16 + 11.5 * math.sin(a))
+        c.stroke()
+        c.arc(16, 16, 2.8, 0, 2 * math.pi)
+        c.fill()
+        rrect(tr, 5, 27.5, 22, 3.2, 1.6)
+        if p7 is not None:
+            rrect(BLUE, 5, 27.5, max(3, 22 * f7), 3.2, 1.6)
+    else:  # rings
+        arc(tr, 4.5, 13, 0, 360, False)
+        if p7 is not None:
+            arc(BLUE, 4.5, 13, -90, 360 * max(0.04, f7), True)
+        arc(tr, 4.5, 6.4, 0, 360, False)
+        if p5 is not None:
+            arc(ORANGE, 4.5, 6.4, -90, 360 * max(0.04, f5), True)
+    if badge:
+        c.set_source_rgb(*(AMBER if badge == "orange" else BLUE))
+        c.arc(27, 5, 4.5, 0, 2 * math.pi)
+        c.fill()
+    s.write_to_png(path)
+
+
 # ------------------------------------------------------------------ Compte claude.ai
 
 class Account:
@@ -531,6 +652,7 @@ class App:
         self.check_status()
         self.check_update()
         self.render()
+        self.update_animation()
         GLib.timeout_add_seconds(300, self.every5)
         GLib.timeout_add_seconds(60, self.every1)
         GLib.timeout_add_seconds(6 * 3600, self.every6h)
@@ -865,32 +987,47 @@ class App:
 
     # ---- affichage ----
 
-    def icon(self, a):
+    STYLES = (("rings", "Anneaux", "Rings"), ("pie", "Camembert", "Pie"), ("bars", "Deux barres", "Two bars"),
+              ("water", "Niveau d'eau (animé)", "Water level (animated)"), ("classic", "Compteur de vitesse", "Speedometer"))
+    FRAMES = 18  # images de la vague animée (cycle complet)
+
+    def icon(self, a, frame=0):
+        style = self.cfg.get("icon_style", "rings")
         badge = "orange" if self.status_ind not in ("", "none") else ("blue" if self.latest else "")
-        key = "%s-%s-%s" % (int(a.p5.pct) if a.p5 and a.p5.pct is not None else "x", int(a.p7.pct) if a.p7 and a.p7.pct is not None else "x", badge)
-        path = os.path.join(CACHE, "icon-%s.png" % key)
+        v5 = None if not a.p5 or a.p5.pct is None else int(round(a.p5.pct))
+        v7 = None if not a.p7 or a.p7.pct is None else int(round(a.p7.pct))
+        frame = frame if style == "water" else 0
+        path = os.path.join(CACHE, "icon-%s-%s-%s-%s-%d.png" % (style, v5, v7, badge, frame))
         if not os.path.exists(path):
-            size = 64
-            s = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
-            c = cairo.Context(s)
-            w = size * 0.14
-            for r, p, rgb in ((size / 2 - w / 2 - 1, a.p7, (0.357, 0.553, 0.937)), (size * 0.2, a.p5, (0.851, 0.467, 0.341))):
-                c.set_line_width(w)
-                c.set_source_rgba(1, 1, 1, 0.35)
-                c.arc(size / 2, size / 2, r, 0, 2 * math.pi)
-                c.stroke()
-                if p is not None and p.pct is not None:
-                    f = max(0.04, min(1, p.pct / 100))
-                    c.set_source_rgb(*rgb)
-                    c.set_line_cap(cairo.LINE_CAP_ROUND)
-                    c.arc(size / 2, size / 2, r, -math.pi / 2, -math.pi / 2 + 2 * math.pi * f)
-                    c.stroke()
-            if badge:
-                c.set_source_rgb(*((0.96, 0.65, 0.14) if badge == "orange" else (0.357, 0.553, 0.937)))
-                c.arc(size - 10, 10, 9, 0, 2 * math.pi)
-                c.fill()
-            s.write_to_png(path)
+            draw_icon(path, style, v5, v7, badge, 2 * math.pi * frame / self.FRAMES)
         return path
+
+    def update_icon(self, frame=0):
+        a = self.active
+        try:
+            self.ind.set_icon_full(self.icon(a, frame), "Claude Usage")
+        except Exception:  # noqa: BLE001
+            self.ind.set_icon(self.icon(a, frame))
+
+    anim_frame = 0
+    anim_source = None
+
+    def update_animation(self):
+        if self.cfg.get("icon_style", "rings") == "water":
+            if self.anim_source is None:
+                def tick():
+                    self.anim_frame = (self.anim_frame + 1) % self.FRAMES
+                    self.update_icon(self.anim_frame)
+                    return True
+                self.anim_source = GLib.timeout_add(150, tick)
+        elif self.anim_source is not None:
+            GLib.source_remove(self.anim_source)
+            self.anim_source = None
+
+    def set_style(self, sid):
+        self.cfg.set("icon_style", sid)
+        self.update_animation()
+        self.render()
 
     def item(self, label, cb=None, sensitive=True, check=None):
         if check is not None:
@@ -909,10 +1046,7 @@ class App:
 
     def render(self):
         a = self.active
-        try:
-            self.ind.set_icon_full(self.icon(a), "Claude Usage")
-        except Exception:  # noqa: BLE001
-            self.ind.set_icon(self.icon(a))
+        self.update_icon(self.anim_frame)
         s5 = "%d%%" % round(a.p5.pct) if a.p5 and a.p5.pct is not None else "–"
         s7 = "%d%%" % round(a.p7.pct) if a.p7 and a.p7.pct is not None else "–"
         self.ind.set_label("%s · %s" % (s5, s7) if (a.p5 or a.p7) else ("Claude ⚠" if a.status and not a.loading else ""), "100% · 100%")
@@ -994,6 +1128,18 @@ class App:
 
         opt = Gtk.MenuItem(label=T("Options", "Options"))
         osub = Gtk.Menu()
+        sty = Gtk.MenuItem(label=T("Style de l'icône", "Icon style"))
+        ssub = Gtk.Menu()
+        cur = self.cfg.get("icon_style", "rings")
+        for sid, fr, en in self.STYLES:
+            it = Gtk.CheckMenuItem(label=T(fr, en))
+            it.set_draw_as_radio(True)
+            it.set_active(sid == cur)
+            it.connect("activate", lambda w, sid=sid: w.get_active() and sid != self.cfg.get("icon_style", "rings") and self.set_style(sid))
+            ssub.append(it)
+        sty.set_submenu(ssub)
+        osub.append(sty)
+        osub.append(Gtk.SeparatorMenuItem())
         for label, state, cb in ((T("Lancer au démarrage", "Start at login"), os.path.exists(AUTOSTART), self.toggle_autostart),
                                  (T("Notifications", "Notifications"), self.cfg.get("notifications", True),
                                   lambda: self.cfg.set("notifications", not self.cfg.get("notifications", True))),
