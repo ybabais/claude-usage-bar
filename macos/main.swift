@@ -1,7 +1,17 @@
-// Claude Usage — icône de barre de menus (macOS) affichant l'utilisation Claude
-// sur 5 h et sur la semaine. Pas de fenêtre, pas d'icône dans le Dock.
+// Claude Usage — icône de barre de menus (macOS) : utilisation Claude sur 5 h et sur la semaine,
+// prévisions, historique, statistiques Claude Code, plusieurs comptes. Pas de fenêtre, pas d'icône dans le Dock.
 import AppKit
 import WebKit
+import UserNotifications
+import Carbon
+
+// MARK: - Textes FR / EN
+
+let isFrench = (Locale.preferredLanguages.first ?? "en").hasPrefix("fr")
+func T(_ fr: String, _ en: String) -> String { isFrench ? fr : en }
+let appLocale = Locale(identifier: isFrench ? "fr_FR" : "en_US")
+let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
+let repo = "ybabais/claude-usage-bar"
 
 // Lit l'utilisation via la session claude.ai (cookies du navigateur intégré, comme sur claude.ai/settings/usage).
 let usageJS = #"""
@@ -11,8 +21,8 @@ const norm = (b) => {
   for (const l of b.limits) {
     if (!l || typeof l !== 'object') continue;
     const txt = JSON.stringify([Object.keys(l), Object.values(l).filter(v => typeof v === 'string' && !/\d{4}-\d\d-\d\dT/.test(v))]).toLowerCase();
-    const model = /opus|sonnet|haiku|cowork|oauth/.test(txt);
-    const kind = /5h|five|hour|session/.test(txt) ? 'five_hour' : (/7d|seven|week/.test(txt) && !model) ? 'seven_day' : null;
+    const model = (txt.match(/opus|sonnet|haiku/) || [null])[0];
+    const kind = /5h|five|hour|session/.test(txt) ? 'five_hour' : /7d|seven|week/.test(txt) ? (model ? 'seven_day_' + model : 'seven_day') : null;
     if (!kind || out[kind]) continue;
     let u = l.utilization ?? l.percent ?? l.percentage ?? l.used_percent ?? l.usage;
     if (typeof u === 'string') u = parseFloat(u);
@@ -24,6 +34,8 @@ const norm = (b) => {
   }
   return out;
 };
+let who = null;
+try { const a = await fetch('/api/account', { credentials: 'include' }); if (a.ok) { const j = await a.json(); who = j.email_address || j.full_name || j.display_name || null; } } catch (e) {}
 const o = await fetch('/api/organizations', { credentials: 'include' });
 if (!o.ok) return JSON.stringify({ status: o.status });
 const orgs = (await o.json()) || [];
@@ -36,10 +48,10 @@ for (const org of ordered) {
   let body = null;
   try { body = norm(await r.json()); } catch (e) {}
   diag.tried.push({ status: r.status, body: body });
-  if (r.ok && body && (body.five_hour || body.seven_day)) return JSON.stringify({ status: 200, body: body, diag: diag });
+  if (r.ok && body && (body.five_hour || body.seven_day)) return JSON.stringify({ status: 200, body: body, who: who, diag: diag });
   if (!first) first = { status: r.status, body: body };
 }
-return JSON.stringify({ status: first ? first.status : 404, body: first ? first.body : null, diag: diag });
+return JSON.stringify({ status: first ? first.status : 404, body: first ? first.body : null, who: who, diag: diag });
 """#
 let safariUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
@@ -63,6 +75,11 @@ func period(_ any: Any?) -> Period? {
     return Period(pct: u.doubleValue, reset: parseDate(d["resets_at"]))
 }
 
+func claudeDir() -> String {
+    if let c = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"], !c.isEmpty { return c }
+    return NSHomeDirectory() + "/.claude"
+}
+
 func readToken() -> String? {
     var raw = ""
     let p = Process()
@@ -77,9 +94,7 @@ func readToken() -> String? {
         p.waitUntilExit()
         if p.terminationStatus == 0 { raw = String(data: data, encoding: .utf8) ?? "" }
     } catch {}
-    if raw.isEmpty {
-        raw = (try? String(contentsOfFile: NSHomeDirectory() + "/.claude/.credentials.json", encoding: .utf8)) ?? ""
-    }
+    if raw.isEmpty { raw = (try? String(contentsOfFile: claudeDir() + "/.credentials.json", encoding: .utf8)) ?? "" }
     guard let d = raw.trimmingCharacters(in: .whitespacesAndNewlines).data(using: .utf8),
           let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
           let o = j["claudeAiOauth"] as? [String: Any],
@@ -87,172 +102,655 @@ func readToken() -> String? {
     return t
 }
 
-// Couleur propre à chaque limite : orange Claude pour la session, bleu pour la semaine.
 let sessionColor = NSColor(srgbRed: 0.851, green: 0.467, blue: 0.341, alpha: 1)   // #D97757
 let weekColor = NSColor(srgbRed: 0.357, green: 0.553, blue: 0.937, alpha: 1)      // #5B8DEF
+let modelColor = NSColor(srgbRed: 0.612, green: 0.471, blue: 0.902, alpha: 1)
 
-func valueColor(_ p: Double) -> NSColor {
-    p >= 90 ? .systemRed : p >= 70 ? .systemOrange : .labelColor
-}
+func valueColor(_ p: Double) -> NSColor { p >= 90 ? .systemRed : p >= 70 ? .systemOrange : .labelColor }
+
+func pctText(_ p: Period?) -> String { p?.pct.map { "\(Int($0.rounded())) %" } ?? "–" }
 
 func resetText(_ d: Date?, long: Bool) -> String {
     guard let d = d else { return " " }
     let s = d.timeIntervalSinceNow
-    if s <= 0 { return "Réinitialisé" }
+    if s <= 0 { return T("Réinitialisé", "Reset") }
     let h = Int(s) / 3600, m = (Int(s) % 3600) / 60
-    if !long || h < 24 { return "Réinitialisation dans " + (h > 0 ? "\(h) h " : "") + "\(m) min" }
+    if !long || h < 24 { return T("Réinitialisation dans ", "Resets in ") + (h > 0 ? "\(h) h " : "") + "\(m) min" }
     let f = DateFormatter()
-    f.locale = Locale(identifier: "fr_FR")
-    f.dateFormat = "EEEE HH:mm"
-    return "Réinitialisation " + f.string(from: d)
+    f.locale = appLocale
+    f.dateFormat = isFrench ? "EEEE HH:mm" : "EEEE h:mm a"
+    return T("Réinitialisation ", "Resets ") + f.string(from: d)
 }
 
-// MARK: - Ligne avec barre de niveau (dans le menu)
+// MARK: - Historique et prévisions
+
+struct Sample { let time: Date; let p5, p7: Double?; let r5, r7: Date? }
+
+final class History {
+    let path: String
+    var samples: [Sample] = []
+
+    init(accountId: String) {
+        let dir = NSHomeDirectory() + "/Library/Application Support/ClaudeUsage"
+        path = dir + "/history-\(accountId).csv"
+        if let text = try? String(contentsOfFile: path, encoding: .utf8) {
+            for line in text.split(separator: "\n") {
+                let f = line.split(separator: ";", omittingEmptySubsequences: false).map(String.init)
+                guard f.count >= 5, let t = Double(f[0]), t > 0 else { continue }
+                func d(_ s: String) -> Date? { if let v = Double(s), v > 0 { return Date(timeIntervalSince1970: v) }; return nil }
+                samples.append(Sample(time: Date(timeIntervalSince1970: t), p5: Double(f[1]), p7: Double(f[2]), r5: d(f[3]), r7: d(f[4])))
+            }
+        }
+    }
+
+    func add(_ p5: Period?, _ p7: Period?) {
+        samples.append(Sample(time: Date(), p5: p5?.pct, p7: p7?.pct, r5: p5?.reset, r7: p7?.reset))
+        let cutoff = Date().addingTimeInterval(-8 * 86400)
+        samples.removeAll { $0.time < cutoff }
+        func u(_ d: Date?) -> String { d.map { String(Int($0.timeIntervalSince1970)) } ?? "0" }
+        func n(_ v: Double?) -> String { v.map { String(format: "%.2f", $0) } ?? "" }
+        let text = samples.map { "\(Int($0.time.timeIntervalSince1970));\(n($0.p5));\(n($0.p7));\(u($0.r5));\(u($0.r7))" }.joined(separator: "\n")
+        try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try? text.write(toFile: path, atomically: true, encoding: .utf8)
+    }
+
+    func delete() { try? FileManager.default.removeItem(atPath: path) }
+
+    private func same(_ a: Date?, _ b: Date?) -> Bool {
+        guard let a = a, let b = b else { return false }
+        return abs(a.timeIntervalSince(b)) < 180
+    }
+
+    /// Vitesse de consommation récente dans la fenêtre en cours, projetée jusqu'à 100 %.
+    func forecast(week: Bool, _ now: Period?) -> (text: String, warn: Bool)? {
+        guard let now = now, let p = now.pct, let reset = now.reset else { return nil }
+        if p >= 100 { return (T("Limite atteinte", "Limit reached"), true) }
+        let lookback: TimeInterval = week ? 86400 : 5400
+        let pts = samples.filter { s in
+            (week ? same(s.r7, reset) : same(s.r5, reset)) && s.time > Date().addingTimeInterval(-lookback) && (week ? s.p7 : s.p5) != nil
+        }
+        guard pts.count >= 2, let first = pts.first, let p0 = week ? first.p7 : first.p5 else { return nil }
+        let hours = Date().timeIntervalSince(first.time) / 3600
+        if hours < 0.15 { return nil }
+        let rate = (p - p0) / hours
+        if rate <= 0.05 { return (T("Rythme calme : pas de risque d'atteindre la limite", "Quiet pace: no risk of hitting the limit"), false) }
+        let eta = Date().addingTimeInterval((100 - p) / rate * 3600)
+        if eta >= reset { return (T("À ce rythme, tu n'atteindras pas la limite", "At this pace you won't hit the limit"), false) }
+        let f = DateFormatter()
+        f.locale = appLocale
+        f.dateFormat = (Calendar.current.isDateInToday(eta) ? "" : "EEE ") + (isFrench ? "HH:mm" : "h:mm a")
+        return (T("À ce rythme, limite atteinte vers ", "At this pace, limit reached around ") + f.string(from: eta), true)
+    }
+
+    /// Points de % de la session consommés, par heure de la journée, sur 7 jours.
+    func busyHours() -> [Double] {
+        var h = [Double](repeating: 0, count: 24)
+        let cutoff = Date().addingTimeInterval(-7 * 86400)
+        guard samples.count > 1 else { return h }
+        for i in 1..<samples.count {
+            let a = samples[i - 1], b = samples[i]
+            guard b.time >= cutoff, let pa = a.p5, let pb = b.p5, same(a.r5, b.r5), pb > pa else { continue }
+            h[Calendar.current.component(.hour, from: b.time)] += pb - pa
+        }
+        return h
+    }
+
+    func weekCurve() -> [(Date, Double)] {
+        let cutoff = Date().addingTimeInterval(-7 * 86400)
+        return samples.compactMap { s in (s.time >= cutoff && s.p7 != nil) ? (s.time, s.p7!) : nil }
+    }
+}
+
+// MARK: - Statistiques Claude Code (journaux locaux)
+
+struct CodeStats {
+    var tokens = 0
+    var messages = 0
+    var projects: [(String, Int)] = []
+
+    static func fmt(_ n: Int) -> String {
+        let f = NumberFormatter()
+        f.locale = appLocale
+        f.maximumFractionDigits = 1
+        if n >= 1_000_000 { return (f.string(from: NSNumber(value: Double(n) / 1_000_000)) ?? "") + " M" }
+        if n >= 1000 { f.maximumFractionDigits = 0; return (f.string(from: NSNumber(value: Double(n) / 1000)) ?? "") + " k" }
+        return "\(n)"
+    }
+
+    static func today() -> CodeStats? {
+        let dir = claudeDir() + "/projects"
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: dir), let en = fm.enumerator(atPath: dir) else { return nil }
+        var stats = CodeStats()
+        var seen = Set<String>()
+        var per: [String: Int] = [:]
+        let start = Calendar.current.startOfDay(for: Date())
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let iso2 = ISO8601DateFormatter()
+        func rx(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p) }
+        let rTs = rx(#""timestamp":"([^"]+)""#), rCwd = rx(#""cwd":"((?:[^"\\]|\\.)*)""#)
+        let rId = rx(#""message":\{[^{}]*?"id":"([^"]+)""#), rReq = rx(#""requestId":"([^"]+)""#)
+        let fields = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].map { rx("\"\($0)\":(\\d+)") }
+        func first(_ r: NSRegularExpression, _ s: String) -> String? {
+            guard let m = r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)), let g = Range(m.range(at: 1), in: s) else { return nil }
+            return String(s[g])
+        }
+        while let rel = en.nextObject() as? String {
+            guard rel.hasSuffix(".jsonl") else { continue }
+            let path = dir + "/" + rel
+            guard let attrs = try? fm.attributesOfItem(atPath: path), let mod = attrs[.modificationDate] as? Date, mod >= start,
+                  let text = try? String(contentsOfFile: path, encoding: .utf8) else { continue }
+            let fallback = ((rel as NSString).deletingLastPathComponent as NSString).lastPathComponent
+            for line in text.split(separator: "\n") {
+                let s = String(line)
+                guard s.contains("\"usage\""), let ts = first(rTs, s), let date = iso.date(from: ts) ?? iso2.date(from: ts), date >= start else { continue }
+                if let id = first(rId, s) {
+                    if !seen.insert(id + "|" + (first(rReq, s) ?? "")).inserted { continue }
+                }
+                let total = fields.reduce(0) { $0 + (Int(first($1, s) ?? "") ?? 0) }
+                if total == 0 { continue }
+                var project = fallback
+                if let cwd = first(rCwd, s) { project = (cwd.replacingOccurrences(of: "\\\\", with: "\\") as NSString).lastPathComponent }
+                stats.tokens += total
+                stats.messages += 1
+                per[project, default: 0] += total
+            }
+        }
+        stats.projects = Array(per.sorted { $0.value > $1.value }.prefix(3)).map { ($0.key, $0.value) }
+        return stats
+    }
+}
+
+// MARK: - Un compte claude.ai
+
+final class Account {
+    let id: String
+    var name: String?
+    let web: WKWebView
+    var ready = false, pending = false, loading = false, needsLogin = false, autoLoginShown = false
+    var loadingSince = Date.distantPast
+    var p5: Period?, p7: Period?
+    var extras: [(String, Double)] = []
+    var updated: Date?
+    var status: String? = T("Chargement…", "Loading…")
+    var lastDiag = T("(aucune réponse reçue pour l'instant)", "(no response received yet)")
+    let history: History
+    var notified: [String: Int] = [:]
+    var lastReset5: Date?
+    var lastP5: Double = 0
+
+    init(id: String, name: String?, store: WKWebsiteDataStore) {
+        self.id = id
+        self.name = name
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = store
+        web = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: cfg)
+        web.customUserAgent = safariUA
+        history = History(accountId: id)
+    }
+}
+
+func dataStore(for id: String) -> WKWebsiteDataStore? {
+    if id == "default" { return .default() }
+    if #available(macOS 14.0, *) {
+        var bytes = [UInt8](repeating: 0, count: 16)
+        let src = Array(id.utf8)
+        for i in 0..<16 { bytes[i] = i < src.count ? src[i] : 0 }
+        let uuid = NSUUID(uuidBytes: bytes) as UUID
+        return WKWebsiteDataStore(forIdentifier: uuid)
+    }
+    return nil
+}
+
+// MARK: - Vues du menu
 
 final class BarView: NSView {
     private let title = NSTextField(labelWithString: "")
     private let value = NSTextField(labelWithString: "–")
     private let sub = NSTextField(labelWithString: " ")
+    private let fore = NSTextField(labelWithString: "")
     private var fraction: CGFloat = 0
     private let tint: NSColor
-
+    private let dot: Bool
     override var isFlipped: Bool { true }
 
-    init(_ t: String, color: NSColor) {
+    init(_ t: String, color: NSColor, small: Bool = false) {
         tint = color
-        super.init(frame: NSRect(x: 0, y: 0, width: 280, height: 58))
+        dot = !small
+        super.init(frame: NSRect(x: 0, y: 0, width: 300, height: small ? 34 : 58))
         title.stringValue = t
-        title.font = .systemFont(ofSize: 13, weight: .semibold)
-        value.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        title.font = small ? .systemFont(ofSize: 12) : .systemFont(ofSize: 13, weight: .semibold)
+        value.font = .monospacedDigitSystemFont(ofSize: small ? 12 : 13, weight: small ? .regular : .semibold)
         value.alignment = .right
         sub.font = .systemFont(ofSize: 11)
         sub.textColor = .secondaryLabelColor
-        title.frame = NSRect(x: 28, y: 5, width: 156, height: 17)
-        value.frame = NSRect(x: 184, y: 5, width: 82, height: 17)
-        sub.frame = NSRect(x: 14, y: 36, width: 252, height: 15)
-        for v in [title, value, sub] { addSubview(v) }
+        fore.font = .systemFont(ofSize: 11)
+        let x: CGFloat = small ? 14 : 28
+        title.frame = NSRect(x: x, y: 5, width: 200 - x, height: 17)
+        value.frame = NSRect(x: 200, y: 5, width: 86, height: 17)
+        sub.frame = NSRect(x: 14, y: 36, width: 272, height: 15)
+        fore.frame = NSRect(x: 14, y: 52, width: 272, height: 15)
+        for v in [title, value] { addSubview(v) }
+        if !small { addSubview(sub); addSubview(fore) }
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func update(_ p: Period?, long: Bool) {
+    var small: Bool { !dot }
+
+    func update(_ p: Period?, long: Bool, forecast: (text: String, warn: Bool)?) {
         if let p = p, let v = p.pct {
             value.stringValue = "\(Int(v.rounded())) %"
-            fraction = CGFloat(max(0, min(100, v)) / 100)
             value.textColor = valueColor(v)
+            fraction = CGFloat(max(0, min(100, v)) / 100)
             sub.stringValue = resetText(p.reset, long: long)
         } else {
             value.stringValue = "–"
             fraction = 0
-            sub.stringValue = "Pas de donnée"
+            sub.stringValue = T("Pas de donnée", "No data")
         }
+        fore.stringValue = forecast?.text ?? ""
+        fore.textColor = (forecast?.warn ?? false) ? .systemOrange : .secondaryLabelColor
+        if !small { setFrameSize(NSSize(width: 300, height: forecast == nil ? 58 : 72)) }
         needsDisplay = true
     }
 
+    func setTitle(_ t: String) { title.stringValue = t }
+
     override func draw(_ dirtyRect: NSRect) {
-        // Pastille de couleur devant le titre (même couleur que dans le cercle).
-        tint.setFill()
-        NSBezierPath(ovalIn: NSRect(x: 14, y: 9, width: 9, height: 9)).fill()
-        let track = NSRect(x: 14, y: 26, width: bounds.width - 28, height: 6)
+        if dot {
+            tint.setFill()
+            NSBezierPath(ovalIn: NSRect(x: 14, y: 9, width: 9, height: 9)).fill()
+        }
+        let track = NSRect(x: 14, y: small ? 25 : 26, width: bounds.width - 28, height: small ? 4 : 6)
         NSColor.tertiaryLabelColor.withAlphaComponent(0.3).setFill()
-        NSBezierPath(roundedRect: track, xRadius: 3, yRadius: 3).fill()
+        NSBezierPath(roundedRect: track, xRadius: track.height / 2, yRadius: track.height / 2).fill()
         if fraction > 0 {
             var f = track
-            f.size.width = max(6, track.width * fraction)
+            f.size.width = max(track.height, track.width * fraction)
             tint.setFill()
-            NSBezierPath(roundedRect: f, xRadius: 3, yRadius: 3).fill()
+            NSBezierPath(roundedRect: f, xRadius: track.height / 2, yRadius: track.height / 2).fill()
         }
+    }
+}
+
+final class HistoryView: NSView {
+    var curve: [(Date, Double)] = []
+    var hours: [Double] = Array(repeating: 0, count: 24)
+    override var isFlipped: Bool { true }
+
+    init() { super.init(frame: NSRect(x: 0, y: 0, width: 300, height: 130)) }
+    required init?(coder: NSCoder) { fatalError() }
+
+    var hasData: Bool { curve.count >= 2 || hours.contains { $0 > 0 } }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]
+        var y: CGFloat = 4
+        let w = bounds.width - 28
+        if curve.count >= 2 {
+            (T("Semaine — 7 derniers jours", "Week — last 7 days") as NSString).draw(at: NSPoint(x: 14, y: y), withAttributes: attrs)
+            y += 18
+            let r = NSRect(x: 14, y: y, width: w, height: 34)
+            let start = Date().addingTimeInterval(-7 * 86400)
+            let pts = curve.map { NSPoint(x: r.minX + CGFloat($0.0.timeIntervalSince(start) / (7 * 86400)) * r.width,
+                                          y: r.maxY - CGFloat(min(100, $0.1) / 100) * r.height) }
+            let area = NSBezierPath()
+            area.move(to: NSPoint(x: pts[0].x, y: r.maxY))
+            pts.forEach { area.line(to: $0) }
+            area.line(to: NSPoint(x: pts[pts.count - 1].x, y: r.maxY))
+            area.close()
+            weekColor.withAlphaComponent(0.2).setFill()
+            area.fill()
+            let line = NSBezierPath()
+            line.move(to: pts[0])
+            pts.dropFirst().forEach { line.line(to: $0) }
+            line.lineWidth = 1.5
+            weekColor.setStroke()
+            line.stroke()
+            y += 42
+        }
+        if let mx = hours.max(), mx > 0 {
+            let peak = hours.firstIndex(of: mx) ?? 0
+            (T("Heures les plus chargées (pic vers \(peak) h)", "Busiest hours (peak around \(peak)h)") as NSString).draw(at: NSPoint(x: 14, y: y), withAttributes: attrs)
+            y += 18
+            let r = NSRect(x: 14, y: y, width: w, height: 28)
+            let bw = r.width / 24
+            for i in 0..<24 {
+                let h = max(1.5, CGFloat(hours[i] / mx) * r.height)
+                (hours[i] > 0 ? sessionColor : NSColor.tertiaryLabelColor.withAlphaComponent(0.3)).setFill()
+                NSRect(x: r.minX + CGFloat(i) * bw + 1, y: r.maxY - h, width: bw - 2, height: h).fill()
+            }
+            for hr in [0, 6, 12, 18] {
+                ("\(hr)h" as NSString).draw(at: NSPoint(x: r.minX + CGFloat(hr) * bw, y: r.maxY + 1), withAttributes: attrs)
+            }
+        }
+    }
+
+    func fit() {
+        var h: CGFloat = 6
+        if curve.count >= 2 { h += 60 }
+        if hours.contains(where: { $0 > 0 }) { h += 64 }
+        setFrameSize(NSSize(width: 300, height: h))
+        needsDisplay = true
+    }
+}
+
+// MARK: - Raccourci clavier global (⌃⌥⌘C)
+
+var hotKeyRef: EventHotKeyRef?
+var hotKeyHandlerInstalled = false
+
+func setHotKey(_ on: Bool) {
+    if !hotKeyHandlerInstalled {
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
+            DispatchQueue.main.async { (NSApp.delegate as? App)?.newChat() }
+            return noErr
+        }, 1, &spec, nil, nil)
+        hotKeyHandlerInstalled = true
+    }
+    if let r = hotKeyRef { UnregisterEventHotKey(r); hotKeyRef = nil }
+    if on {
+        let id = EventHotKeyID(signature: OSType(0x43555342), id: 1)
+        RegisterEventHotKey(UInt32(kVK_ANSI_C), UInt32(cmdKey | optionKey | controlKey), id, GetApplicationEventTarget(), 0, &hotKeyRef)
     }
 }
 
 // MARK: - App
 
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDelegate, NSWindowDelegate {
-    var web: WKWebView!
-    var webReady = false
-    var pendingWeb = false
-    var loginWindow: NSWindow?
-    var loginView: WKWebView?
-    var loginPoll: Timer?
-    var autoLoginShown = false
-    var lastDiag = "(aucune réponse reçue pour l'instant)"
-    let logoutItem = NSMenuItem(title: "Se déconnecter de claude.ai", action: #selector(logout), keyEquivalent: "")
-
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let menu = NSMenu()
-    let five = BarView("Session (5 h)", color: sessionColor)
-    let week = BarView("Semaine", color: weekColor)
-    let statusLine = NSMenuItem(title: "Chargement…", action: nil, keyEquivalent: "")
-    let helpItem = NSMenuItem(title: "Se connecter à Claude…", action: #selector(openLogin), keyEquivalent: "")
-    let loginItem = NSMenuItem(title: "Ouvrir au démarrage du Mac", action: #selector(toggleLogin), keyEquivalent: "")
-    var extras: [(key: String, label: String, item: NSMenuItem)] = [
-        ("seven_day_opus", "Opus · semaine", NSMenuItem()),
-        ("seven_day_sonnet", "Sonnet · semaine", NSMenuItem()),
-        ("extra_usage", "Usage supplémentaire", NSMenuItem()),
-    ]
-    var p5: Period?, p7: Period?
-    var loading = false
+    let defaults = UserDefaults.standard
+    var accounts: [Account] = []
+    var active: Account!
+    var code: CodeStats?
+    var latestVersion: String?, latestURL: String?
+    var statusIndicator = "", statusText: String?
     var timers: [Timer] = []
+    var loginWindow: NSWindow?, loginView: WKWebView?, loginAccount: Account?, loginPoll: Timer?
 
     let agentPath = NSHomeDirectory() + "/Library/LaunchAgents/com.claudeusage.menubar.plist"
 
+    // Éléments du menu
+    let five = BarView(T("Session (5 h)", "Session (5 h)"), color: sessionColor)
+    let week = BarView(T("Semaine", "Week"), color: weekColor)
+    let historyView = HistoryView()
+
     func applicationDidFinishLaunching(_ n: Notification) {
-        setButton(text: "–", pct: nil)
         setupEditMenu()
-
-        // Navigateur invisible, connecté à claude.ai, qui sert à lire l'utilisation.
-        let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = .default()
-        web = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: cfg)
-        web.customUserAgent = safariUA
-        web.navigationDelegate = self
-        web.load(URLRequest(url: URL(string: "https://claude.ai/settings/usage")!))
-
-        let v5 = NSMenuItem(); v5.view = five
-        let v7 = NSMenuItem(); v7.view = week
-        menu.addItem(v5)
-        menu.addItem(v7)
-        for e in extras { e.item.isEnabled = false; e.item.isHidden = true; menu.addItem(e.item) }
-        menu.addItem(.separator())
-        statusLine.isEnabled = false
-        menu.addItem(statusLine)
-        helpItem.target = self; helpItem.isHidden = true
-        menu.addItem(helpItem)
-        let r = NSMenuItem(title: "Actualiser", action: #selector(refresh), keyEquivalent: "r"); r.target = self
-        menu.addItem(r)
-        let o = NSMenuItem(title: "Ouvrir les réglages d'utilisation…", action: #selector(openUsage), keyEquivalent: ""); o.target = self
-        menu.addItem(o)
-        let d = NSMenuItem(title: "Copier le diagnostic", action: #selector(copyDiag), keyEquivalent: ""); d.target = self
-        menu.addItem(d)
-        menu.addItem(.separator())
-        loginItem.target = self
-        menu.addItem(loginItem)
-        logoutItem.target = self
-        menu.addItem(logoutItem)
-        let q = NSMenuItem(title: "Quitter Claude Usage", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        menu.addItem(q)
+        loadAccounts()
         menu.delegate = self
+        menu.autoenablesItems = false
         item.menu = menu
+        setButton()
 
-        // Premier lancement (installé depuis le .dmg) : lancement au démarrage activé par défaut.
-        if !UserDefaults.standard.bool(forKey: "didSetupLoginItem") {
-            UserDefaults.standard.set(true, forKey: "didSetupLoginItem")
+        if !defaults.bool(forKey: "didSetupLoginItem") {
+            defaults.set(true, forKey: "didSetupLoginItem")
             if !FileManager.default.fileExists(atPath: agentPath) { toggleLogin() }
         }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        setHotKey(flag("hotkey", true))
 
-        refresh()
-        timers.append(Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in self?.refresh() })
+        for a in accounts { startWeb(a) }
+        refreshAll()
+        refreshCode()
+        checkStatus()
+        checkUpdate()
+        timers.append(Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
+            self?.refreshAll(); self?.refreshCode(); self?.checkStatus()
+        })
         timers.append(Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.render() })
+        timers.append(Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in self?.checkUpdate() })
     }
 
-    func menuWillOpen(_ menu: NSMenu) {
-        loginItem.state = FileManager.default.fileExists(atPath: agentPath) ? .on : .off
+    func flag(_ k: String, _ def: Bool) -> Bool { defaults.object(forKey: k) == nil ? def : defaults.bool(forKey: k) }
+
+    // MARK: Comptes
+
+    func loadAccounts() {
+        let list = defaults.array(forKey: "accounts") as? [[String]] ?? []
+        for e in list where !e.isEmpty {
+            if let store = dataStore(for: e[0]) { accounts.append(Account(id: e[0], name: e.count > 1 && !e[1].isEmpty ? e[1] : nil, store: store)) }
+        }
+        if accounts.isEmpty { accounts.append(Account(id: "default", name: nil, store: .default())) }
+        let a = defaults.string(forKey: "activeAccount")
+        active = accounts.first { $0.id == a } ?? accounts[0]
+    }
+
+    func saveAccounts() {
+        defaults.set(accounts.map { [$0.id, $0.name ?? ""] }, forKey: "accounts")
+        defaults.set(active.id, forKey: "activeAccount")
+    }
+
+    func displayName(_ a: Account) -> String {
+        if let n = a.name, !n.isEmpty { return n }
+        return T("Compte ", "Account ") + "\((accounts.firstIndex { $0 === a } ?? 0) + 1)"
+    }
+
+    @objc func addAccount() {
+        let id = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)).lowercased()
+        guard let store = dataStore(for: id) else { return }
+        let a = Account(id: id, name: nil, store: store)
+        a.autoLoginShown = true
+        accounts.append(a)
+        active = a
+        saveAccounts()
+        startWeb(a)
+        openLogin(for: a)
         render()
     }
 
+    @objc func removeActive() {
+        guard accounts.count > 1 else { return }
+        let a = active!
+        accounts.removeAll { $0 === a }
+        active = accounts[0]
+        a.history.delete()
+        if #available(macOS 14.0, *), let uuid = (dataStore(for: a.id)?.identifier) {
+            WKWebsiteDataStore.remove(forIdentifier: uuid) { _ in }
+        }
+        saveAccounts()
+        render()
+    }
+
+    @objc func selectAccount(_ sender: NSMenuItem) {
+        guard let a = sender.representedObject as? Account else { return }
+        active = a
+        saveAccounts()
+        render()
+    }
+
+    func startWeb(_ a: Account) {
+        a.web.navigationDelegate = self
+        a.web.load(URLRequest(url: URL(string: "https://claude.ai/settings/usage")!))
+    }
+
+    func account(for web: WKWebView) -> Account? { accounts.first { $0.web === web } }
+
+    // MARK: Lecture
+
+    @objc func refreshAll() { accounts.forEach { refresh($0) } }
+
+    func refresh(_ a: Account) {
+        if a.loading && Date().timeIntervalSince(a.loadingSince) < 40 { return }
+        a.loading = true
+        a.loadingSince = Date()
+        a.status = T("Actualisation…", "Refreshing…")
+        let single = accounts.count == 1
+        DispatchQueue.global(qos: .utility).async {
+            // Le jeton Claude Code n'identifie pas le compte : on ne l'utilise qu'avec un seul compte.
+            guard single, let token = readToken() else { DispatchQueue.main.async { self.fetchWeb(a) }; return }
+            var req = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage")!)
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            req.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
+            req.timeoutInterval = 15
+            URLSession.shared.dataTask(with: req) { data, resp, _ in
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                DispatchQueue.main.async {
+                    if code != 200 || json == nil || (period(json?["five_hour"]) == nil && period(json?["seven_day"]) == nil) { self.fetchWeb(a); return }
+                    a.loading = false
+                    a.lastDiag = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                    self.handle(a, code: code, json: json, who: nil)
+                }
+            }.resume()
+        }
+    }
+
+    func fetchWeb(_ a: Account) {
+        guard a.ready else { a.pending = true; return }
+        a.pending = false
+        a.web.callAsyncJavaScript(usageJS, arguments: [:], in: nil, in: .page) { [weak self] result in
+            guard let self = self else { return }
+            a.loading = false
+            guard case .success(let value) = result, let s = value as? String,
+                  let d = s.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else {
+                a.status = T("Lecture impossible, nouvel essai dans 5 min", "Couldn't read usage, retrying in 5 min")
+                self.render(); return
+            }
+            a.lastDiag = s
+            let status = (obj["status"] as? NSNumber)?.intValue ?? 0
+            self.handle(a, code: status, json: obj["body"] as? [String: Any], who: obj["who"] as? String)
+        }
+    }
+
+    func handle(_ a: Account, code: Int, json: [String: Any]?, who: String?) {
+        switch code {
+        case 200:
+            guard let j = json else { a.status = T("Réponse illisible", "Unreadable response"); break }
+            a.p5 = period(j["five_hour"])
+            a.p7 = period(j["seven_day"])
+            a.extras = []
+            for (k, label) in [("seven_day_opus", "Opus"), ("seven_day_sonnet", "Sonnet"), ("seven_day_haiku", "Haiku")] {
+                if let v = period(j[k])?.pct { a.extras.append((label + T(" · semaine", " · week"), v)) }
+            }
+            if let x = j["extra_usage"] as? [String: Any], (x["is_enabled"] as? Bool) == true, let v = period(x)?.pct {
+                a.extras.append((T("Usage supplémentaire", "Extra usage"), v))
+            }
+            if let w = who, !w.isEmpty, a.name != w { a.name = w; saveAccounts() }
+            a.updated = Date()
+            a.needsLogin = false
+            a.status = nil
+            if a.p5 == nil && a.p7 == nil {
+                a.status = T("Aucune limite pour ce compte (offre gratuite ?)", "No limits for this account (free plan?)")
+            } else {
+                a.history.add(a.p5, a.p7)
+                notify(a)
+            }
+        case 401, 403:
+            a.needsLogin = true
+            a.status = T("Non connecté à ton compte Claude", "Not signed in to your Claude account")
+            if !a.autoLoginShown { a.autoLoginShown = true; openLogin(for: a) }
+        case 429: a.status = T("Trop de requêtes, nouvel essai dans 5 min", "Too many requests, retrying in 5 min")
+        case 0: a.status = T("Pas de connexion Internet", "No internet connection")
+        default: a.status = T("Erreur ", "Error ") + "\(code)"
+        }
+        render()
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let a = account(for: webView) else { return }
+        a.ready = true
+        if a.pending { fetchWeb(a) }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard let a = account(for: webView), a.pending else { return }
+        a.pending = false; a.loading = false
+        a.status = T("Pas de connexion Internet", "No internet connection")
+        render()
+    }
+
+    // MARK: Notifications
+
+    func toast(_ title: String, _ body: String) {
+        guard flag("notifications", true) else { return }
+        let c = UNMutableNotificationContent()
+        c.title = title
+        c.body = body
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
+    }
+
+    func notify(_ a: Account) {
+        let prefix = accounts.count > 1 ? displayName(a) + " — " : ""
+        if let p = a.p5, let r = p.reset {
+            if let last = a.lastReset5, abs(r.timeIntervalSince(last)) > 1800, a.lastP5 >= 5 {
+                toast(prefix + T("Session réinitialisée", "Session reset"),
+                      T("Ta limite de 5 h est de nouveau disponible : tu peux reprendre.", "Your 5-hour limit is available again: you can get back to it."))
+            }
+            a.lastReset5 = r
+            a.lastP5 = p.pct ?? 0
+        }
+        threshold(a, "5", a.p5, prefix + T("Session (5 h)", "Session (5 h)"))
+        threshold(a, "7", a.p7, prefix + T("Semaine", "Week"))
+    }
+
+    func threshold(_ a: Account, _ key: String, _ p: Period?, _ label: String) {
+        guard let p = p, let v = p.pct else { return }
+        let level = v >= 95 ? 95 : v >= 80 ? 80 : 0
+        let k = key + "|" + (p.reset.map { String(Int($0.timeIntervalSince1970 / 3600)) } ?? "")
+        if level > (a.notified[k] ?? 0) {
+            a.notified[k] = level
+            toast("\(label) : \(Int(v.rounded())) %", T("Réinitialisation : ", "Resets: ") + resetText(p.reset, long: true).lowercased())
+        }
+    }
+
+    // MARK: Statut, mises à jour, Claude Code
+
+    func checkStatus() {
+        func tryURL(_ urls: [String]) {
+            guard let first = urls.first, let url = URL(string: first) else { return }
+            URLSession.shared.dataTask(with: url) { data, _, _ in
+                guard let d = data, let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                      let st = j["status"] as? [String: Any], let ind = st["indicator"] as? String else {
+                    tryURL(Array(urls.dropFirst())); return
+                }
+                DispatchQueue.main.async {
+                    self.statusIndicator = ind
+                    self.statusText = ind == "none" ? T("Tous les services Claude fonctionnent", "All Claude services operational")
+                                                   : T("Incident en cours : ", "Ongoing incident: ") + (st["description"] as? String ?? "")
+                    self.render()
+                }
+            }.resume()
+        }
+        tryURL(["https://status.claude.com/api/v2/status.json", "https://status.anthropic.com/api/v2/status.json"])
+    }
+
+    func checkUpdate() {
+        var req = URLRequest(url: URL(string: "https://api.github.com/repos/\(repo)/releases/latest")!)
+        req.setValue("ClaudeUsageBar/\(appVersion)", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            guard let d = data, let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                  let tag = (j["tag_name"] as? String)?.trimmingCharacters(in: CharacterSet(charactersIn: "v")) else { return }
+            func parts(_ s: String) -> [Int] { s.split(separator: ".").map { Int($0) ?? 0 } + [0, 0, 0] }
+            let a = parts(tag), b = parts(appVersion)
+            let newer = (a[0], a[1], a[2]) > (b[0], b[1], b[2]) && b.prefix(3).reduce(0, +) > 0
+            DispatchQueue.main.async {
+                guard newer else { return }
+                if self.latestVersion != tag {
+                    self.toast(T("Mise à jour disponible", "Update available"), "Claude Usage \(tag)" + T(" est disponible.", " is available."))
+                }
+                self.latestVersion = tag
+                self.latestURL = j["html_url"] as? String
+                self.render()
+            }
+        }.resume()
+    }
+
+    func refreshCode() {
+        DispatchQueue.global(qos: .utility).async {
+            let s = CodeStats.today()
+            DispatchQueue.main.async { self.code = s; self.render() }
+        }
+    }
+
+    // MARK: Barre de menus
+
     // Double jauge : anneau extérieur = semaine (bleu), anneau intérieur = session 5 h (orange).
-    // Le fond des anneaux est redessiné selon le thème clair/sombre de la barre de menus.
-    func rings(session: Double?, week: Double?) -> NSImage {
-        // 20 pt : la taille maximale qui tient proprement dans la barre de menus.
+    func rings(session: Double?, week: Double?, badge: NSColor?) -> NSImage {
         let img = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { rect in
             let c = NSPoint(x: rect.midX, y: rect.midY)
             let w: CGFloat = 2.8
@@ -266,119 +764,213 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
             }
             ring(8.4, week, weekColor)
             ring(4.0, session, sessionColor)
+            if let b = badge { b.setFill(); NSBezierPath(ovalIn: NSRect(x: 14, y: 14, width: 6, height: 6)).fill() }
             return true
         }
         img.isTemplate = false
         return img
     }
 
-    func setButton(text: String, pct: Double?, alert: Bool = false) {
+    func setButton() {
         guard let b = item.button else { return }
-        b.image = rings(session: pct, week: p7?.pct)
+        let a = active!
+        let badge: NSColor? = (statusIndicator != "" && statusIndicator != "none") ? .systemOrange : (latestVersion != nil ? weekColor : nil)
+        b.image = rings(session: a.p5?.pct, week: a.p7?.pct, badge: badge)
         b.imagePosition = .imageLeading
         var attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)]
-        if alert { attrs[.foregroundColor] = NSColor.systemRed }
+        if max(a.p5?.pct ?? 0, a.p7?.pct ?? 0) >= 90 { attrs[.foregroundColor] = NSColor.systemRed }
+        let text: String
+        if a.p5 == nil && a.p7 == nil && a.status != nil && !a.loading { text = "Claude ⚠︎" }
+        else {
+            let s5 = a.p5?.pct.map { "\(Int($0.rounded()))%" } ?? "–"
+            let s7 = a.p7?.pct.map { "\(Int($0.rounded()))%" } ?? "–"
+            text = "\(s5) · \(s7)"
+        }
         b.attributedTitle = NSAttributedString(string: " " + text, attributes: attrs)
+        b.toolTip = "Claude — 5 h : \(pctText(a.p5))" + T(", semaine : ", ", week: ") + pctText(a.p7)
     }
 
     func render() {
-        five.update(p5, long: false)
-        week.update(p7, long: true)
-        let a = p5?.pct.map { "\(Int($0.rounded()))%" } ?? "–"
-        let b = p7?.pct.map { "\(Int($0.rounded()))%" } ?? "–"
-        setButton(text: "\(a) · \(b)", pct: p5?.pct, alert: max(p5?.pct ?? 0, p7?.pct ?? 0) >= 90)
-        item.button?.toolTip = "Claude — session 5 h : \(a), semaine : \(b)"
+        setButton()
+        if menuOpen { rebuildMenu() }
     }
 
-    func show(error: String, needsSetup: Bool = false) {
-        statusLine.title = error
-        helpItem.isHidden = !needsSetup
-        if p5 == nil && p7 == nil { setButton(text: "Claude ⚠︎", pct: nil) }
+    var menuOpen = false
+    func menuWillOpen(_ menu: NSMenu) { menuOpen = true; rebuildMenu() }
+    func menuDidClose(_ menu: NSMenu) { menuOpen = false }
+
+    func info(_ title: String, color: NSColor = .secondaryLabelColor, size: CGFloat = 12) -> NSMenuItem {
+        let it = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        it.attributedTitle = NSAttributedString(string: title, attributes: [.font: NSFont.systemFont(ofSize: size), .foregroundColor: color])
+        it.isEnabled = false
+        return it
     }
 
-    @objc func refresh() {
-        if loading { return }
-        loading = true
-        statusLine.title = "Actualisation…"
-        DispatchQueue.main.asyncAfter(deadline: .now() + 40) { [weak self] in
-            if self?.loading == true { self?.loading = false; self?.pendingWeb = false; self?.show(error: "Pas de réponse, nouvel essai dans 5 min") }
+    func action(_ title: String, _ sel: Selector, _ key: String = "", mods: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+        let it = NSMenuItem(title: title, action: sel, keyEquivalent: key)
+        it.keyEquivalentModifierMask = mods
+        it.target = self
+        return it
+    }
+
+    func rebuildMenu() {
+        let a = active!
+        menu.removeAllItems()
+
+        // En-tête
+        let head = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        let title = NSMutableAttributedString(string: T("Utilisation Claude", "Claude usage"), attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .bold)])
+        if accounts.count > 1 {
+            title.append(NSAttributedString(string: "   " + displayName(a), attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]))
         }
-        DispatchQueue.global(qos: .utility).async {
-            guard let token = readToken() else {
-                DispatchQueue.main.async { self.fetchWeb() }   // pas de Claude Code : on passe par claude.ai
-                return
+        head.attributedTitle = title
+        head.isEnabled = false
+        menu.addItem(head)
+        if let st = statusText {
+            let ok = statusIndicator == "none"
+            let it = action((ok ? "● " : "▲ ") + st, #selector(openStatus))
+            it.attributedTitle = NSAttributedString(string: (ok ? "● " : "▲ ") + st, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: ok ? NSColor.systemGreen : NSColor.systemOrange])
+            menu.addItem(it)
+        }
+        if let v = latestVersion {
+            let it = action(T("⬆ Version \(v) disponible — installer…", "⬆ Version \(v) available — install…"), #selector(openUpdate))
+            it.attributedTitle = NSAttributedString(string: it.title, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: weekColor])
+            menu.addItem(it)
+        }
+        menu.addItem(.separator())
+
+        five.update(a.p5, long: false, forecast: a.history.forecast(week: false, a.p5))
+        week.update(a.p7, long: true, forecast: a.history.forecast(week: true, a.p7))
+        let v5 = NSMenuItem(); v5.view = five; menu.addItem(v5)
+        let v7 = NSMenuItem(); v7.view = week; menu.addItem(v7)
+        for (label, v) in a.extras {
+            let bar = BarView(label, color: modelColor, small: true)
+            bar.update(Period(pct: v, reset: nil), long: true, forecast: nil)
+            let it = NSMenuItem(); it.view = bar; menu.addItem(it)
+        }
+
+        // Autres comptes
+        if accounts.count > 1 {
+            menu.addItem(.separator())
+            menu.addItem(info(T("Autres comptes", "Other accounts"), size: 11))
+            for o in accounts where o !== a {
+                let it = action("\(displayName(o))    \(pctText(o.p5)) · \(pctText(o.p7))", #selector(selectAccount(_:)))
+                it.representedObject = o
+                menu.addItem(it)
             }
-            var req = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage")!)
-            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            req.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
-            req.setValue("application/json", forHTTPHeaderField: "Accept")
-            req.timeoutInterval = 15
-            URLSession.shared.dataTask(with: req) { data, resp, _ in
-                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-                DispatchQueue.main.async {
-                    if code == 401 || code == 403 { self.fetchWeb(); return }   // jeton expiré : on tente claude.ai
-                    self.loading = false; self.handle(code: code, json: json)
-                }
-            }.resume()
         }
+
+        // Historique
+        historyView.curve = a.history.weekCurve()
+        historyView.hours = a.history.busyHours()
+        if historyView.hasData {
+            menu.addItem(.separator())
+            historyView.fit()
+            let it = NSMenuItem(); it.view = historyView; menu.addItem(it)
+        }
+
+        // Claude Code
+        if let c = code, c.messages > 0 {
+            menu.addItem(.separator())
+            let it = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+            it.attributedTitle = NSAttributedString(string: T("Claude Code aujourd'hui", "Claude Code today") + " — " + CodeStats.fmt(c.tokens) + " tokens",
+                                                    attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold)])
+            it.isEnabled = false
+            menu.addItem(it)
+            for (name, n) in c.projects { menu.addItem(info("    \(name) — \(CodeStats.fmt(n))", size: 11)) }
+        }
+
+        menu.addItem(.separator())
+        let f = DateFormatter(); f.locale = appLocale; f.dateFormat = isFrench ? "HH:mm" : "h:mm a"
+        let status = a.status ?? a.updated.map { T("Mis à jour à ", "Updated at ") + f.string(from: $0) } ?? ""
+        menu.addItem(info(status, color: a.needsLogin ? .systemRed : .secondaryLabelColor, size: 11))
+        if a.needsLogin { menu.addItem(action(T("Se connecter à Claude…", "Sign in to Claude…"), #selector(openLoginActive))) }
+        menu.addItem(action(T("Nouvelle conversation", "New chat"), #selector(newChat), flag("hotkey", true) ? "c" : "", mods: [.control, .option, .command]))
+        menu.addItem(action(T("Actualiser", "Refresh"), #selector(refreshEverything), "r"))
+        menu.addItem(action(T("Ouvrir les réglages d'utilisation…", "Open usage settings…"), #selector(openUsage)))
+        menu.addItem(action(T("Copier le diagnostic", "Copy diagnostics"), #selector(copyDiag)))
+        menu.addItem(.separator())
+
+        // Comptes
+        let accItem = NSMenuItem(title: T("Comptes", "Accounts"), action: nil, keyEquivalent: "")
+        let accMenu = NSMenu()
+        for o in accounts {
+            let it = action(displayName(o), #selector(selectAccount(_:)))
+            it.representedObject = o
+            it.state = o === a ? .on : .off
+            accMenu.addItem(it)
+        }
+        accMenu.addItem(.separator())
+        let add = action(T("Ajouter un compte…", "Add an account…"), #selector(addAccount))
+        if #available(macOS 14.0, *) {} else { add.isEnabled = false; add.toolTip = T("Nécessite macOS 14", "Requires macOS 14") }
+        accMenu.addItem(add)
+        accMenu.addItem(action(T("Se déconnecter de ", "Sign out of ") + displayName(a), #selector(logoutActive)))
+        if accounts.count > 1 { accMenu.addItem(action(T("Retirer ", "Remove ") + displayName(a), #selector(removeActive))) }
+        accItem.submenu = accMenu
+        menu.addItem(accItem)
+
+        // Options
+        let optItem = NSMenuItem(title: T("Options", "Options"), action: nil, keyEquivalent: "")
+        let opt = NSMenu()
+        let login = action(T("Ouvrir au démarrage du Mac", "Open at login"), #selector(toggleLogin))
+        login.state = FileManager.default.fileExists(atPath: agentPath) ? .on : .off
+        let notif = action(T("Notifications", "Notifications"), #selector(toggleNotifications))
+        notif.state = flag("notifications", true) ? .on : .off
+        let hk = action(T("Raccourci ⌃⌥⌘C → nouvelle conversation", "⌃⌥⌘C shortcut → new chat"), #selector(toggleHotKey))
+        hk.state = flag("hotkey", true) ? .on : .off
+        [login, notif, hk].forEach { opt.addItem($0) }
+        optItem.submenu = opt
+        menu.addItem(optItem)
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: T("Quitter Claude Usage", "Quit Claude Usage"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }
 
-    // MARK: Session claude.ai
+    // MARK: Actions
 
-    func fetchWeb() {
-        guard webReady else { pendingWeb = true; return }
-        pendingWeb = false
-        web.callAsyncJavaScript(usageJS, arguments: [:], in: nil, in: .page) { [weak self] result in
-            guard let self = self else { return }
-            self.loading = false
-            guard case .success(let value) = result, let s = value as? String,
-                  let d = s.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else {
-                self.show(error: "Lecture impossible, nouvel essai dans 5 min"); return
+    @objc func refreshEverything() { refreshAll(); refreshCode(); checkStatus() }
+    @objc func newChat() { NSWorkspace.shared.open(URL(string: "https://claude.ai/new")!) }
+    @objc func openUsage() { NSWorkspace.shared.open(URL(string: "https://claude.ai/settings/usage")!) }
+    @objc func openStatus() { NSWorkspace.shared.open(URL(string: "https://status.claude.com")!) }
+    @objc func openUpdate() { NSWorkspace.shared.open(URL(string: latestURL ?? "https://github.com/\(repo)/releases/latest")!) }
+    @objc func toggleNotifications() { defaults.set(!flag("notifications", true), forKey: "notifications") }
+    @objc func toggleHotKey() { let on = !flag("hotkey", true); defaults.set(on, forKey: "hotkey"); setHotKey(on) }
+
+    @objc func copyDiag() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("Claude Usage \(appVersion)\n\(active.lastDiag)", forType: .string)
+    }
+
+    @objc func toggleLogin() {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: agentPath) {
+            try? fm.removeItem(atPath: agentPath)
+        } else {
+            let plist: [String: Any] = ["Label": "com.claudeusage.menubar", "ProgramArguments": ["/usr/bin/open", "-a", Bundle.main.bundlePath], "RunAtLoad": true]
+            try? fm.createDirectory(atPath: (agentPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            if let d = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) {
+                try? d.write(to: URL(fileURLWithPath: agentPath))
             }
-            self.lastDiag = s
-            let status = (obj["status"] as? NSNumber)?.intValue ?? 0
-            if status == 401 || status == 403 {
-                self.show(error: "Non connecté à ton compte Claude", needsSetup: true)
-                if !self.autoLoginShown { self.autoLoginShown = true; self.openLogin() }   // 1re fois : on ouvre directement la connexion
-            } else {
-                self.handle(code: status, json: obj["body"] as? [String: Any])
-            }
         }
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if webView === web {
-            webReady = true
-            if pendingWeb { fetchWeb() }
-        }
-    }
+    // MARK: Connexion
 
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        if webView === web, pendingWeb { pendingWeb = false; loading = false; show(error: "Pas de connexion Internet") }
-    }
+    @objc func openLoginActive() { openLogin(for: active) }
 
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if webView === web, pendingWeb { pendingWeb = false; loading = false; show(error: "Pas de connexion Internet") }
-    }
-
-    // Petite fenêtre de connexion à claude.ai ; elle se ferme seule une fois connecté.
-    @objc func openLogin() {
-        if let w = loginWindow { NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil); return }
+    func openLogin(for a: Account) {
+        loginWindow?.close()
         let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = .default()
+        cfg.websiteDataStore = a.web.configuration.websiteDataStore
         let v = WKWebView(frame: NSRect(x: 0, y: 0, width: 460, height: 680), configuration: cfg)
         v.customUserAgent = safariUA
         v.load(URLRequest(url: URL(string: "https://claude.ai/login")!))
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 680),
-                         styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        w.title = "Connexion à Claude"
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 680), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        w.title = T("Connexion à Claude", "Sign in to Claude") + (accounts.count > 1 ? " — " + displayName(a) : "")
         w.contentView = v
         w.isReleasedWhenClosed = false
         w.delegate = self
         w.center()
-        loginView = v; loginWindow = w
+        loginView = v; loginWindow = w; loginAccount = a
         NSApp.activate(ignoringOtherApps: true)
         w.makeKeyAndOrderFront(nil)
         loginPoll?.invalidate()
@@ -386,35 +978,37 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
     }
 
     func checkLogin() {
-        guard let v = loginView, let host = v.url?.host, host.hasSuffix("claude.ai") else { return }
+        guard let v = loginView, let a = loginAccount, let host = v.url?.host, host.hasSuffix("claude.ai") else { return }
         v.callAsyncJavaScript("const r = await fetch('/api/organizations', { credentials: 'include' }); return r.status;",
                               arguments: [:], in: nil, in: .page) { [weak self] result in
-            guard let self = self, case .success(let value) = result,
-                  (value as? NSNumber)?.intValue == 200 else { return }
+            guard let self = self, case .success(let value) = result, (value as? NSNumber)?.intValue == 200 else { return }
             self.loginWindow?.close()
-            self.webReady = false
-            self.web.reload()
-            self.loading = false
-            self.refresh()
+            a.ready = false
+            a.pending = true
+            a.loading = false
+            a.web.reload()
+            self.refresh(a)
         }
     }
 
     func windowWillClose(_ notification: Notification) {
         guard (notification.object as? NSWindow) === loginWindow else { return }
         loginPoll?.invalidate(); loginPoll = nil
-        loginView = nil; loginWindow = nil
+        loginView = nil; loginWindow = nil; loginAccount = nil
     }
 
-    @objc func logout() {
-        let store = WKWebsiteDataStore.default()
+    @objc func logoutActive() {
+        let a = active!
+        let store = a.web.configuration.websiteDataStore
         store.fetchDataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes()) { records in
             let claude = records.filter { $0.displayName.contains("claude") }
             store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: claude) {
-                self.p5 = nil; self.p7 = nil
+                a.p5 = nil; a.p7 = nil; a.extras = []
+                a.needsLogin = true
+                a.status = T("Déconnecté", "Signed out")
+                a.ready = false
+                a.web.reload()
                 self.render()
-                self.webReady = false
-                self.web.reload()
-                self.show(error: "Déconnecté", needsSetup: true)
             }
         }
     }
@@ -424,69 +1018,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
         let main = NSMenu()
         let appItem = NSMenuItem(); appItem.submenu = NSMenu(); main.addItem(appItem)
         let editItem = NSMenuItem(); main.addItem(editItem)
-        let edit = NSMenu(title: "Édition")
-        edit.addItem(withTitle: "Annuler", action: Selector(("undo:")), keyEquivalent: "z")
-        edit.addItem(withTitle: "Couper", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        edit.addItem(withTitle: "Copier", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: "Coller", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.addItem(withTitle: "Tout sélectionner", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
-        edit.addItem(withTitle: "Fermer", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let edit = NSMenu(title: T("Édition", "Edit"))
+        edit.addItem(withTitle: T("Annuler", "Undo"), action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: T("Couper", "Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: T("Copier", "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: T("Coller", "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: T("Tout sélectionner", "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(withTitle: T("Fermer", "Close"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         editItem.submenu = edit
         NSApp.mainMenu = main
-    }
-
-    func handle(code: Int, json: [String: Any]?) {
-        switch code {
-        case 200:
-            guard let j = json else { show(error: "Réponse illisible"); return }
-            p5 = period(j["five_hour"])
-            p7 = period(j["seven_day"])
-            for e in extras {
-                var pct: Double? = period(j[e.key])?.pct
-                if e.key == "extra_usage", let x = j[e.key] as? [String: Any], (x["is_enabled"] as? Bool) != true { pct = nil }
-                if let p = pct { e.item.title = "\(e.label) : \(Int(p.rounded())) %" }
-                e.item.isHidden = pct == nil
-            }
-            helpItem.isHidden = true
-            let f = DateFormatter(); f.locale = Locale(identifier: "fr_FR"); f.dateFormat = "HH:mm"
-            statusLine.title = "Mis à jour à \(f.string(from: Date()))"
-            if p5 == nil && p7 == nil { statusLine.title = "Aucune limite pour ce compte (offre gratuite ?)" }
-            render()
-        case 401, 403:
-            show(error: "Non connecté à ton compte Claude", needsSetup: true)
-        case 429:
-            show(error: "Trop de requêtes, nouvel essai dans 5 min")
-        case 0:
-            show(error: "Pas de connexion Internet")
-        default:
-            show(error: "Erreur \(code)")
-        }
-    }
-
-    @objc func copyDiag() {
-        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString("Claude Usage \(v)\n\(lastDiag)", forType: .string)
-    }
-
-    @objc func openUsage() { NSWorkspace.shared.open(URL(string: "https://claude.ai/settings/usage")!) }
-
-    @objc func toggleLogin() {
-        let fm = FileManager.default
-        if fm.fileExists(atPath: agentPath) {
-            try? fm.removeItem(atPath: agentPath)
-        } else {
-            let plist: [String: Any] = [
-                "Label": "com.claudeusage.menubar",
-                "ProgramArguments": ["/usr/bin/open", "-a", Bundle.main.bundlePath],
-                "RunAtLoad": true,
-            ]
-            try? fm.createDirectory(atPath: (agentPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-            if let d = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) {
-                try? d.write(to: URL(fileURLWithPath: agentPath))
-            }
-        }
-        loginItem.state = fm.fileExists(atPath: agentPath) ? .on : .off
     }
 }
 
