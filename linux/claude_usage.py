@@ -13,6 +13,7 @@ import math
 import os
 import re
 import subprocess
+import time
 import sys
 import threading
 import urllib.request
@@ -22,7 +23,8 @@ import webbrowser
 import gi
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import GLib, Gtk  # noqa: E402
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
 try:
     gi.require_version("AyatanaAppIndicator3", "0.1")
@@ -49,23 +51,52 @@ import cairo  # noqa: E402
 VERSION = "0.0.0"  # remplacé à la compilation du paquet
 REPO = "ybabais/claude-usage-bar"
 
-# ------------------------------------------------------------------ Textes FR / EN
+# ------------------------------------------------------------------ Langues (fr, en + fichiers i18n/es, de, pt)
 
 _lang = (os.environ.get("LANGUAGE") or os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES")
          or os.environ.get("LANG") or (locale.getlocale()[0] or "en"))
-FR = _lang.lower().startswith("fr")
+LANG = _lang.lower()[:2]
+if LANG not in ("fr", "en", "es", "de", "pt"):
+    LANG = "en"
+FR = LANG == "fr"
+_TR = {}
+if LANG in ("es", "de", "pt"):
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n", LANG + ".json"), encoding="utf-8") as _f:
+            _TR = json.load(_f)
+    except (OSError, ValueError):
+        _TR = {}
 
 
 def T(fr, en):
-    return fr if FR else en
+    """Texte dans la langue du système : français, anglais, ou traduction de l'anglais (i18n/<langue>.json)."""
+    return fr if FR else _TR.get(en, en)
 
 
 def hhmm(d):
-    return d.strftime("%H:%M") if FR else d.strftime("%I:%M %p").lstrip("0")
+    return d.strftime("%I:%M %p").lstrip("0") if LANG == "en" else d.strftime("%H:%M")
 
 
-DAYS_FR = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
-DAYS_EN = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+DAYS = {
+    "fr": ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"],
+    "en": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
+    "es": ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"],
+    "de": ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"],
+    "pt": ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"],
+}
+DAYS_FR, DAYS_EN = DAYS["fr"], DAYS[LANG]
+
+
+def day_name(d):
+    return DAYS[LANG][d.weekday()]
+
+
+def duration(minutes):
+    minutes = max(0, int(minutes))
+    h, m = divmod(minutes, 60)
+    if h >= 48:
+        return "%d %s" % (h // 24, T("jours", "days"))
+    return ("%d h %02d" % (h, m)) if h else "%d min" % m
 
 # ------------------------------------------------------------------ Chemins
 
@@ -196,7 +227,7 @@ def reset_text(d, long):
     h, m = int(s // 3600), int((s % 3600) // 60)
     if not long or h < 24:
         return T("Réinitialisation dans ", "Resets in ") + ("%d h " % h if h else "") + "%d min" % m
-    day = (DAYS_FR if FR else DAYS_EN)[d.weekday()]
+    day = day_name(d)
     return T("Réinitialisation ", "Resets ") + day + " " + hhmm(d)
 
 
@@ -242,7 +273,7 @@ class History:
     def add(self, p5, p7):
         now = dt.datetime.now()
         self.samples.append((now, p5 and p5.pct, p7 and p7.pct, p5 and p5.reset, p7 and p7.reset))
-        cutoff = now - dt.timedelta(days=8)
+        cutoff = now - dt.timedelta(days=35)
         self.samples = [s for s in self.samples if s[0] >= cutoff]
 
         def u(x):
@@ -288,7 +319,7 @@ class History:
         eta = now + dt.timedelta(hours=(100 - p) / rate)
         if eta >= now_p.reset:
             return T("À ce rythme, tu n'atteindras pas la limite", "At this pace you won't hit the limit")
-        when = ("" if eta.date() == now.date() else (DAYS_FR if FR else DAYS_EN)[eta.weekday()] + " ") + hhmm(eta)
+        when = ("" if eta.date() == now.date() else day_name(eta) + " ") + hhmm(eta)
         return T("⚠ À ce rythme, limite atteinte vers ", "⚠ At this pace, limit reached around ") + when
 
     def busy_hours(self):
@@ -300,6 +331,25 @@ class History:
             if b[1] > a[1]:
                 h[b[0].hour] += b[1] - a[1]
         return h
+
+    def since(self, days):
+        cutoff = dt.datetime.now() - dt.timedelta(days=days)
+        return [s for s in self.samples if s[0] >= cutoff]
+
+    def last_week_summary(self):
+        """Résumé des 7 jours précédant aujourd'hui : utilisation hebdo max et jour le plus chargé."""
+        today = dt.datetime.combine(dt.date.today(), dt.time())
+        start = today - dt.timedelta(days=7)
+        pts = [s for s in self.samples if start <= s[0] < today]
+        if len(pts) < 2:
+            return None
+        peak7 = max((s[2] for s in pts if s[2] is not None), default=None)
+        per_day = {}
+        for a, b in zip(pts, pts[1:]):
+            if a[1] is not None and b[1] is not None and self._same(a[3], b[3]) and b[1] > a[1]:
+                per_day[b[0].date()] = per_day.get(b[0].date(), 0) + b[1] - a[1]
+        busiest = max(per_day, key=per_day.get) if per_day else None
+        return {"peak7": peak7, "busiest": busiest}
 
     def week_days(self):
         """Utilisation hebdomadaire maximale de chacun des 7 derniers jours."""
@@ -322,13 +372,17 @@ RX_FIELDS = [re.compile(r'"%s"\s*:\s*(\d+)' % f) for f in
              ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")]
 
 
-def code_stats_today():
+def code_stats(days=30):
+    """Tokens Claude Code des `days` derniers jours, lus dans ~/.claude/projects : par jour et par projet."""
     root = os.path.join(claude_dir(), "projects")
     if not os.path.isdir(root):
         return None
     today = dt.date.today()
-    start = dt.datetime.combine(today, dt.time()).timestamp()
-    total, msgs, seen, per = 0, 0, set(), {}
+    first = today - dt.timedelta(days=days - 1)
+    start = dt.datetime.combine(first, dt.time()).timestamp()
+    seen, per_day, proj_today, proj_7d = set(), {}, {}, {}
+    msgs_today = 0
+    week_start = today - dt.timedelta(days=6)
     for path in glob.glob(os.path.join(root, "**", "*.jsonl"), recursive=True):
         try:
             if os.path.getmtime(path) < start:
@@ -340,7 +394,7 @@ def code_stats_today():
                         continue
                     m = RX_TS.search(line)
                     d = parse_date(m.group(1)) if m else None
-                    if d is None or d.date() != today:
+                    if d is None or d.date() < first:
                         continue
                     mid = RX_ID.search(line)
                     if mid:
@@ -349,18 +403,28 @@ def code_stats_today():
                         if key in seen:
                             continue
                         seen.add(key)
-                    t = sum(int(r.search(line).group(1)) for r in RX_FIELDS if r.search(line))
-                    if not t:
+                    tk = sum(int(r.search(line).group(1)) for r in RX_FIELDS if r.search(line))
+                    if not tk:
                         continue
                     c = RX_CWD.search(line)
-                    proj = os.path.basename(c.group(1).replace("\\\\", "\\").rstrip("/\\")) if c else fallback
-                    total += t
-                    msgs += 1
-                    per[proj or fallback] = per.get(proj or fallback, 0) + t
+                    proj = (os.path.basename(c.group(1).replace("\\\\", "\\").rstrip("/\\")) if c else fallback) or fallback
+                    day = d.date()
+                    per_day[day] = per_day.get(day, 0) + tk
+                    if day >= week_start:
+                        proj_7d[proj] = proj_7d.get(proj, 0) + tk
+                    if day == today:
+                        msgs_today += 1
+                        proj_today[proj] = proj_today.get(proj, 0) + tk
         except OSError:
             continue
-    top = sorted(per.items(), key=lambda kv: -kv[1])[:3]
-    return {"tokens": total, "messages": msgs, "projects": top}
+    top = lambda d, n: sorted(d.items(), key=lambda kv: -kv[1])[:n]  # noqa: E731
+    return {"tokens": per_day.get(today, 0), "messages": msgs_today, "projects": top(proj_today, 3),
+            "projects_7d": top(proj_7d, 5), "per_day": per_day,
+            "tokens_7d": sum(v for k, v in per_day.items() if k >= week_start)}
+
+
+def code_stats_today():
+    return code_stats(1)
 
 
 def extract_from_deb(data, member):
@@ -425,15 +489,45 @@ ORANGE, BLUE = (0.851, 0.467, 0.341), (0.357, 0.553, 0.937)
 GREEN, AMBER, RED = (0.275, 0.745, 0.431), (0.961, 0.651, 0.137), (1.0, 0.353, 0.314)
 
 
+def _hex(h):
+    return tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+
+
+# Thèmes de couleurs : (id, nom FR, nom EN, couleur session, couleur semaine)
+THEMES = (("claude", "Claude", "Claude", "D97757", "5B8DEF"),
+          ("ocean", "Océan", "Ocean", "1D9E75", "378ADD"),
+          ("forest", "Forêt", "Forest", "639922", "BA7517"),
+          ("violet", "Violet", "Violet", "7F77DD", "D4537E"),
+          ("mono", "Monochrome", "Monochrome", "B0B0B0", "707070"))
+THEME = "claude"
+
+
+def apply_theme(tid):
+    global ORANGE, BLUE, THEME
+    th = next((x for x in THEMES if x[0] == tid), THEMES[0])
+    THEME, ORANGE, BLUE = th[0], _hex(th[3]), _hex(th[4])
+
+
 def _level(p):
     return RED if (p or 0) >= 90 else AMBER if (p or 0) >= 70 else ORANGE
 
 
-def draw_icon(path, style, p5, p7, badge, phase):
-    size = 64
+def draw_icon(path, style, p5, p7, badge, phase, size=64, tile=False):
     s = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
     c = cairo.Context(s)
     c.scale(size / 32, size / 32)
+    if tile:  # fond sombre arrondi, pour afficher l'icône sur une fenêtre claire
+        round_rect(c, 0, 0, 32, 32, 7)
+        c.set_source_rgb(0.12, 0.12, 0.13)
+        c.fill()
+        c.translate(3, 3)
+        c.scale(26 / 32, 26 / 32)
+    paint_icon(c, style, p5, p7, badge, phase)
+    s.write_to_png(path)
+
+
+def paint_icon(c, style, p5, p7, badge, phase):
+    """Dessine l'icône sur une grille de 32 × 32 dans le contexte cairo donné."""
     fg, tr = (1, 1, 1, 1), (1, 1, 1, 0.32)
     f5 = max(0, min(1, (p5 or 0) / 100))
     f7 = max(0, min(1, (p7 or 0) / 100))
@@ -537,7 +631,6 @@ def draw_icon(path, style, p5, p7, badge, phase):
         c.set_source_rgb(*(AMBER if badge == "orange" else BLUE))
         c.arc(27, 5, 4.5, 0, 2 * math.pi)
         c.fill()
-    s.write_to_png(path)
 
 
 # ------------------------------------------------------------------ Compte claude.ai
@@ -624,6 +717,8 @@ class Account:
 class App:
     def __init__(self):
         self.cfg = Config()
+        apply_theme(self.cfg.get("theme", "claude"))
+        self.stats_win = self.widget = self.onboarding = None
         self.accounts = []
         for e in self.cfg.get("accounts", []) or []:
             self.accounts.append(Account(self, e[0], e[1] if len(e) > 1 and e[1] else None))
@@ -653,6 +748,10 @@ class App:
         self.check_update()
         self.render()
         self.update_animation()
+        if self.cfg.get("widget", False):
+            self.toggle_widget(True)
+        if not self.cfg.get("onboarded", False):
+            GLib.timeout_add_seconds(2, lambda: (self.show_onboarding(), False)[1])
         GLib.timeout_add_seconds(300, self.every5)
         GLib.timeout_add_seconds(60, self.every1)
         GLib.timeout_add_seconds(6 * 3600, self.every6h)
@@ -748,7 +847,7 @@ class App:
     # ---- notifications ----
 
     def toast(self, title, body):
-        if not self.cfg.get("notifications", True):
+        if not self.cfg.get("notifications", True) or time.time() < self.cfg.get("dnd_until", 0):
             return
         try:
             if Notify:
@@ -766,14 +865,49 @@ class App:
                            T("Ta limite de 5 h est de nouveau disponible : tu peux reprendre.",
                              "Your 5-hour limit is available again: you can get back to it."))
             a.last_reset5, a.last_p5 = a.p5.reset, a.p5.pct or 0
+        thresholds = sorted(self.cfg.get("thresholds", [80, 95]))
         for key, p, label in (("5", a.p5, T("Session (5 h)", "Session (5 h)")), ("7", a.p7, T("Semaine", "Week"))):
             if p is None or p.pct is None:
                 continue
-            level = 95 if p.pct >= 95 else 80 if p.pct >= 80 else 0
+            level = max([x for x in thresholds if p.pct >= x], default=0)
             k = key + "|" + (p.reset.strftime("%Y%m%d%H") if p.reset else "")
             if level > a.notified.get(k, 0):
                 a.notified[k] = level
                 self.toast("%s%s : %d %%" % (prefix, label, round(p.pct)), T("Réinitialisation : ", "Resets: ") + reset_text(p.reset, True).lower())
+        # Quota bientôt perdu : peu utilisé alors que la réinitialisation approche.
+        if self.cfg.get("low_alert", True):
+            now = dt.datetime.now()
+            for key, p, window, msg in (
+                    ("l5", a.p5, 30, T("Il te reste %s de ta session de 5 h, qui se réinitialise dans %s : profites-en !",
+                                       "You still have %s of your 5-hour session, which resets in %s — make the most of it!")),
+                    ("l7", a.p7, 24 * 60, T("Il te reste %s de ta limite de la semaine, qui se réinitialise dans %s : profites-en !",
+                                            "You still have %s of your weekly limit, which resets in %s — make the most of it!"))):
+                if p is None or p.pct is None or p.reset is None:
+                    continue
+                left = (p.reset - now).total_seconds() / 60
+                k = key + "|" + p.reset.strftime("%Y%m%d%H")
+                if 0 < left <= window and p.pct <= 50 and not a.notified.get(k):
+                    a.notified[k] = 1
+                    self.toast(prefix + T("Quota bientôt perdu", "Quota about to expire"), msg % ("%d %%" % round(100 - p.pct), duration(left)))
+        self.weekly_summary(a)
+
+    def weekly_summary(self, a):
+        now = dt.datetime.now()
+        key = now.date().isoformat()
+        if not self.cfg.get("weekly_summary", True) or now.weekday() != 0 or now.hour < 9 or self.cfg.get("last_summary") == key:
+            return
+        s = a.history.last_week_summary()
+        if not s:
+            return
+        self.cfg.set("last_summary", key)
+        parts = []
+        if s["peak7"] is not None:
+            parts.append(T("utilisation max de la semaine %d %%", "weekly usage peaked at %d%%") % round(s["peak7"]))
+        if s["busiest"]:
+            parts.append(T("jour le plus chargé : %s", "busiest day: %s") % day_name(s["busiest"]))
+        if self.code and self.code.get("tokens_7d"):
+            parts.append(T("%s tokens Claude Code", "%s Claude Code tokens") % fmt_tokens(self.code["tokens_7d"]))
+        self.toast(T("Ta semaine avec Claude", "Your week with Claude"), (", ".join(parts) + ".").capitalize())
 
     # ---- statut, mises à jour, Claude Code ----
 
@@ -890,7 +1024,7 @@ class App:
             self.code = s
             self.render()
             return False
-        in_thread(code_stats_today, done)
+        in_thread(lambda: code_stats(30), done)
 
     # ---- connexion ----
 
@@ -997,7 +1131,7 @@ class App:
         v5 = None if not a.p5 or a.p5.pct is None else int(round(a.p5.pct))
         v7 = None if not a.p7 or a.p7.pct is None else int(round(a.p7.pct))
         frame = frame if style == "water" else 0
-        path = os.path.join(CACHE, "icon-%s-%s-%s-%s-%d.png" % (style, v5, v7, badge, frame))
+        path = os.path.join(CACHE, "icon-%s-%s-%s-%s-%s-%d.png" % (THEME, style, v5, v7, badge, frame))
         if not os.path.exists(path):
             draw_icon(path, style, v5, v7, badge, 2 * math.pi * frame / self.FRAMES)
         return path
@@ -1047,9 +1181,11 @@ class App:
     def render(self):
         a = self.active
         self.update_icon(self.anim_frame)
-        s5 = "%d%%" % round(a.p5.pct) if a.p5 and a.p5.pct is not None else "–"
-        s7 = "%d%%" % round(a.p7.pct) if a.p7 and a.p7.pct is not None else "–"
-        self.ind.set_label("%s · %s" % (s5, s7) if (a.p5 or a.p7) else ("Claude ⚠" if a.status and not a.loading else ""), "100% · 100%")
+        self.ind.set_label(self.label_text(a), "100% · 100%")
+        if self.widget:
+            self.widget.queue_draw()
+        if self.stats_win:
+            self.stats_win.queue_draw()
 
         for child in self.menu.get_children():
             self.menu.remove(child)
@@ -1100,6 +1236,8 @@ class App:
         self.item(st)
         if a.needs_login:
             self.item(T("Se connecter à Claude…", "Sign in to Claude…"), lambda: self.open_login(a))
+        self.item(T("Statistiques…", "Statistics…"), self.show_stats)
+        self.item(T("Copier mon usage (image)", "Copy my usage (image)"), self.copy_usage)
         self.item(T("Nouvelle conversation", "New chat"), lambda: webbrowser.open("https://claude.ai/new"))
         self.item(T("Actualiser", "Refresh"), lambda: (self.refresh_all(), self.refresh_code(), self.check_status()))
         self.item(T("Ouvrir les réglages d'utilisation", "Open usage settings"), lambda: webbrowser.open("https://claude.ai/settings/usage"))
@@ -1139,10 +1277,20 @@ class App:
             ssub.append(it)
         sty.set_submenu(ssub)
         osub.append(sty)
+        osub.append(self.radio_menu(T("Couleurs", "Colors"), [(x[0], T(x[1], x[2])) for x in THEMES],
+                                    self.cfg.get("theme", "claude"), self.set_theme))
+        osub.append(self.radio_menu(T("Texte à côté de l'icône", "Text next to the icon"), self.TEXT_FORMATS(),
+                                    self.cfg.get("text_format", "pct"), lambda v: (self.cfg.set("text_format", v), self.render())))
+        osub.append(self.notifications_menu())
+        w = Gtk.CheckMenuItem(label=T("Mini-widget sur le bureau", "Desktop mini widget"))
+        w.set_active(bool(self.widget))
+        w.connect("toggled", lambda it: self.toggle_widget(it.get_active()))
+        osub.append(w)
+        welcome = Gtk.MenuItem(label=T("Revoir l'accueil…", "Show welcome again…"))
+        welcome.connect("activate", lambda *_: self.show_onboarding())
+        osub.append(welcome)
         osub.append(Gtk.SeparatorMenuItem())
         for label, state, cb in ((T("Lancer au démarrage", "Start at login"), os.path.exists(AUTOSTART), self.toggle_autostart),
-                                 (T("Notifications", "Notifications"), self.cfg.get("notifications", True),
-                                  lambda: self.cfg.set("notifications", not self.cfg.get("notifications", True))),
                                  (T("Mises à jour automatiques", "Automatic updates"), self.cfg.get("auto_update", True),
                                   lambda: self.cfg.set("auto_update", not self.cfg.get("auto_update", True)))):
             it = Gtk.CheckMenuItem(label=label)
@@ -1155,11 +1303,511 @@ class App:
         self.item(T("Quitter Claude Usage", "Quit Claude Usage"), Gtk.main_quit)
         self.menu.show_all()
 
+    @staticmethod
+    def TEXT_FORMATS():
+        return [("pct", "42% · 18%"), ("named", T("5h 42% · 7j 18%", "5h 42% · 7d 18%")),
+                ("countdown", T("42% · temps restant", "42% · time left")), ("remaining", T("58% restant", "58% left")),
+                ("none", T("Icône seule", "Icon only"))]
+
+    def label_text(self, a):
+        if not (a.p5 or a.p7):
+            return "Claude ⚠" if a.status and not a.loading else ""
+        s5 = "%d%%" % round(a.p5.pct) if a.p5 and a.p5.pct is not None else "–"
+        s7 = "%d%%" % round(a.p7.pct) if a.p7 and a.p7.pct is not None else "–"
+        fmt = self.cfg.get("text_format", "pct")
+        if fmt == "none":
+            return ""
+        if fmt == "named":
+            return "5h %s · %s %s" % (s5, T("7j", "7d"), s7)
+        if fmt == "countdown" and a.p5 and a.p5.reset:
+            return "%s · %s" % (s5, duration((a.p5.reset - dt.datetime.now()).total_seconds() / 60))
+        if fmt == "remaining" and a.p5 and a.p5.pct is not None:
+            return T("%d%% restant", "%d%% left") % round(100 - a.p5.pct)
+        return "%s · %s" % (s5, s7)
+
+    def radio_menu(self, title, options, current, cb):
+        top = Gtk.MenuItem(label=title)
+        sub = Gtk.Menu()
+        for oid, label in options:
+            it = Gtk.CheckMenuItem(label=label)
+            it.set_draw_as_radio(True)
+            it.set_active(oid == current)
+            it.connect("activate", lambda w, oid=oid: w.get_active() and oid != current and cb(oid))
+            sub.append(it)
+        top.set_submenu(sub)
+        return top
+
+    def notifications_menu(self):
+        top = Gtk.MenuItem(label=T("Notifications", "Notifications"))
+        sub = Gtk.Menu()
+
+        def check(label, state, cb):
+            it = Gtk.CheckMenuItem(label=label)
+            it.set_active(state)
+            it.connect("toggled", lambda w: cb(w.get_active()))
+            sub.append(it)
+        check(T("Activer les notifications", "Enable notifications"), self.cfg.get("notifications", True),
+              lambda v: self.cfg.set("notifications", v))
+        sub.append(Gtk.SeparatorMenuItem())
+        th = self.cfg.get("thresholds", [80, 95])
+        for v in (50, 75, 80, 90, 95):
+            check(T("Alerte à %d %%", "Alert at %d%%") % v, v in th,
+                  lambda on, v=v: self.cfg.set("thresholds", (sorted(set(self.cfg.get("thresholds", [80, 95])) | {v}) if on
+                                               else [x for x in self.cfg.get("thresholds", [80, 95]) if x != v])))
+        sub.append(Gtk.SeparatorMenuItem())
+        check(T("Quota bientôt perdu", "Quota about to expire"), self.cfg.get("low_alert", True), lambda v: self.cfg.set("low_alert", v))
+        check(T("Résumé du lundi", "Monday summary"), self.cfg.get("weekly_summary", True), lambda v: self.cfg.set("weekly_summary", v))
+        sub.append(Gtk.SeparatorMenuItem())
+        until = self.cfg.get("dnd_until", 0)
+        if time.time() < until:
+            it = Gtk.MenuItem(label=T("Ne pas déranger jusqu'à %s — réactiver", "Do not disturb until %s — turn off")
+                              % hhmm(dt.datetime.fromtimestamp(until)))
+            it.connect("activate", lambda *_: (self.cfg.set("dnd_until", 0), self.render()))
+            sub.append(it)
+        else:
+            tomorrow = dt.datetime.combine(dt.date.today() + dt.timedelta(days=1), dt.time(8)).timestamp()
+            for label, ts in ((T("Ne pas déranger pendant 1 h", "Do not disturb for 1 hour"), time.time() + 3600),
+                              (T("Ne pas déranger jusqu'à demain", "Do not disturb until tomorrow"), tomorrow)):
+                it = Gtk.MenuItem(label=label)
+                it.connect("activate", lambda _w, ts=ts: (self.cfg.set("dnd_until", ts), self.render()))
+                sub.append(it)
+        top.set_submenu(sub)
+        return top
+
+    def set_theme(self, tid):
+        self.cfg.set("theme", tid)
+        apply_theme(tid)
+        self.render()
+
+    # ---- fenêtres ----
+
+    def show_stats(self):
+        if self.stats_win:
+            self.stats_win.present()
+            return
+        self.stats_win = StatsWindow(self)
+        self.stats_win.connect("destroy", lambda *_: setattr(self, "stats_win", None))
+        self.stats_win.show_all()
+
+    def toggle_widget(self, on):
+        self.cfg.set("widget", on)
+        if on and not self.widget:
+            self.widget = MiniWidget(self)
+            self.widget.show_all()
+        elif not on and self.widget:
+            self.widget.destroy()
+            self.widget = None
+
+    def show_onboarding(self):
+        if self.onboarding:
+            self.onboarding.present()
+            return
+        self.onboarding = Onboarding(self)
+        self.onboarding.connect("destroy", lambda *_: setattr(self, "onboarding", None))
+        self.onboarding.show_all()
+
+    def copy_usage(self):
+        from gi.repository import Gdk
+        surface = share_card(self)
+        path = os.path.join(CACHE, "my-claude-usage.png")
+        surface.write_to_png(path)
+        pix = Gdk.pixbuf_get_from_surface(surface, 0, 0, surface.get_width(), surface.get_height())
+        cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        cb.set_image(pix)
+        cb.store()
+        self.toast(T("Image copiée", "Image copied"), T("Colle-la où tu veux (Ctrl+V).", "Paste it anywhere (Ctrl+V)."))
+
     def copy_diag(self):
         from gi.repository import Gdk
         cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
         cb.set_text("Claude Usage %s\n%s" % (VERSION, self.active.last_diag), -1)
         cb.store()
+
+
+# ------------------------------------------------------------------ Dessins communs (cairo)
+
+INK, MUTE, LINE, TRACK, BG = (0.94, 0.94, 0.94), (0.63, 0.63, 0.63), (0.24, 0.24, 0.24), (0.25, 0.25, 0.25), (0.125, 0.125, 0.125)
+
+
+def text(c, s, x, y, size=13, rgb=INK, bold=False, align="left"):
+    c.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD if bold else cairo.FONT_WEIGHT_NORMAL)
+    c.set_font_size(size)
+    w = c.text_extents(s).x_advance
+    c.set_source_rgb(*rgb)
+    c.move_to(x - (w if align == "right" else w / 2 if align == "center" else 0), y)
+    c.show_text(s)
+    return w
+
+
+def round_rect(c, x, y, w, h, r):
+    r = min(r, w / 2, h / 2)
+    c.new_path()
+    c.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+    c.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+    c.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+    c.arc(x + r, y + r, r, math.pi, 1.5 * math.pi)
+    c.close_path()
+
+
+def level_bar(c, x, y, w, h, frac, rgb):
+    round_rect(c, x, y, w, h, h / 2)
+    c.set_source_rgb(*TRACK)
+    c.fill()
+    if frac > 0:
+        round_rect(c, x, y, max(h, w * min(1, frac)), h, h / 2)
+        c.set_source_rgb(*rgb)
+        c.fill()
+
+
+def line_chart(c, x, y, w, h, pts, t0, t1, rgb, title):
+    text(c, title, x, y - 8, 12, MUTE)
+    c.set_source_rgb(*LINE)
+    c.set_line_width(1)
+    for q in (0, 0.5, 1):
+        c.move_to(x, y + h - h * q)
+        c.line_to(x + w, y + h - h * q)
+        c.stroke()
+        text(c, "%d%%" % (q * 100), x + w + 4, y + h - h * q + 4, 9, MUTE)
+    span = (t1 - t0).total_seconds() or 1
+    xy = [(x + w * (s - t0).total_seconds() / span, y + h - h * min(100, v) / 100) for s, v in pts]
+    if len(xy) >= 2:
+        c.move_to(xy[0][0], y + h)
+        for px, py in xy:
+            c.line_to(px, py)
+        c.line_to(xy[-1][0], y + h)
+        c.close_path()
+        c.set_source_rgba(*rgb, 0.2)
+        c.fill()
+        c.move_to(*xy[0])
+        for px, py in xy[1:]:
+            c.line_to(px, py)
+        c.set_source_rgb(*rgb)
+        c.set_line_width(2)
+        c.stroke()
+    else:
+        text(c, T("Pas encore assez de données", "Not enough data yet"), x + w / 2, y + h / 2, 12, MUTE, align="center")
+
+
+def bar_chart(c, x, y, w, h, values, rgb, labels, title):
+    text(c, title, x, y - 8, 12, MUTE)
+    mx = max(values) if values and max(values) > 0 else 0
+    n = len(values)
+    bw = w / max(1, n)
+    for i, v in enumerate(values):
+        bh = max(2, h * v / mx) if mx else 2
+        round_rect(c, x + i * bw + 1.5, y + h - bh, bw - 3, bh, 2)
+        c.set_source_rgb(*(rgb if v > 0 else TRACK))
+        c.fill()
+    for i, lab in labels:
+        text(c, lab, x + i * bw + bw / 2, y + h + 14, 10, MUTE, align="center")
+    if not mx:
+        text(c, T("Pas encore assez de données", "Not enough data yet"), x + w / 2, y + h / 2, 12, MUTE, align="center")
+
+
+def share_card(app):
+    """Image « mon utilisation » à partager (800 × 420)."""
+    a = app.active
+    W, H = 800, 420
+    s = cairo.ImageSurface(cairo.FORMAT_ARGB32, W, H)
+    c = cairo.Context(s)
+    g = cairo.LinearGradient(0, 0, W, H)
+    g.add_color_stop_rgb(0, 0.12, 0.12, 0.13)
+    g.add_color_stop_rgb(1, 0.18, 0.15, 0.14)
+    c.set_source(g)
+    c.paint()
+    c.save()
+    c.translate(48, 96)
+    c.scale(220 / 32, 220 / 32)
+    paint_icon(c, "rings", a.p5 and a.p5.pct, a.p7 and a.p7.pct, "", 0)
+    c.restore()
+    text(c, T("Mon utilisation de Claude", "My Claude usage"), 310, 92, 30, INK, True)
+    text(c, dt.datetime.now().strftime("%d/%m/%Y") + " · " + hhmm(dt.datetime.now()), 310, 122, 15, MUTE)
+    y = 180
+    for label, p, rgb in ((T("Session (5 h)", "Session (5 h)"), a.p5, ORANGE), (T("Semaine", "Week"), a.p7, BLUE)):
+        text(c, label, 310, y, 18, INK)
+        text(c, pct_text(p), 750, y, 22, rgb, True, "right")
+        level_bar(c, 310, y + 12, 440, 10, (p.pct or 0) / 100 if p else 0, rgb)
+        y += 70
+    if app.code and app.code.get("tokens"):
+        text(c, T("Claude Code aujourd'hui : ", "Claude Code today: ") + fmt_tokens(app.code["tokens"]) + " tokens", 310, y + 4, 16, MUTE)
+    text(c, "Claude Usage Bar · github.com/" + REPO, W / 2, H - 22, 13, MUTE, align="center")
+    return s
+
+
+# ------------------------------------------------------------------ Fenêtre de statistiques
+
+class StatsWindow(Gtk.Window):
+    def __init__(self, app):
+        super().__init__(title=T("Statistiques — Claude Usage", "Statistics — Claude Usage"))
+        self.app = app
+        self.set_default_size(780, 760)
+        self.set_icon_name("claude-usage-bar")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.area = Gtk.DrawingArea()
+        self.area.connect("draw", self.on_draw)
+        box.pack_start(self.area, True, True, 0)
+        bar = Gtk.Box(spacing=8, margin=12)
+        for label, cb in ((T("Exporter en CSV…", "Export to CSV…"), self.export),
+                          (T("Copier mon usage (image)", "Copy my usage (image)"), app.copy_usage)):
+            b = Gtk.Button(label=label)
+            b.connect("clicked", lambda *_, cb=cb: cb())
+            bar.pack_start(b, False, False, 0)
+        close = Gtk.Button(label=T("Fermer", "Close"))
+        close.connect("clicked", lambda *_: self.destroy())
+        bar.pack_end(close, False, False, 0)
+        box.pack_start(bar, False, False, 0)
+        self.add(box)
+
+    def queue_draw(self):
+        self.area.queue_draw()
+
+    def on_draw(self, _w, c):
+        app, a = self.app, self.app.active
+        W = self.area.get_allocated_width()
+        c.set_source_rgb(*BG)
+        c.paint()
+        x, w = 28, W - 80
+        text(c, T("Statistiques", "Statistics") + ("  ·  " + app.display(a) if len(app.accounts) > 1 else ""), x, 40, 22, INK, True)
+        y = 74
+        half = (w - 24) / 2
+        for i, (label, p, rgb) in enumerate(((T("Session (5 h)", "Session (5 h)"), a.p5, ORANGE), (T("Semaine", "Week"), a.p7, BLUE))):
+            bx = x + i * (half + 24)
+            text(c, label, bx, y, 14, INK, True)
+            text(c, pct_text(p), bx + half, y, 18, rgb, True, "right")
+            level_bar(c, bx, y + 10, half, 8, (p.pct or 0) / 100 if p and p.pct is not None else 0, rgb)
+            text(c, reset_text(p.reset, i == 1) if p else "", bx, y + 36, 11, MUTE)
+        now = dt.datetime.now()
+        y = 160
+        line_chart(c, x, y, w, 90, [(s[0], s[2]) for s in a.history.since(30) if s[2] is not None],
+                   now - dt.timedelta(days=30), now, BLUE, T("Semaine — 30 derniers jours", "Week — last 30 days"))
+        y += 135
+        line_chart(c, x, y, w, 90, [(s[0], s[1]) for s in a.history.since(7) if s[1] is not None],
+                   now - dt.timedelta(days=7), now, ORANGE, T("Session (5 h) — 7 derniers jours", "Session (5 h) — last 7 days"))
+        y += 135
+        hours = a.history.busy_hours()
+        bar_chart(c, x, y, half, 70, hours, ORANGE, [(h, "%dh" % h) for h in (0, 6, 12, 18)],
+                  T("Heures les plus chargées", "Busiest hours"))
+        days = [dt.date.today() - dt.timedelta(days=i) for i in range(13, -1, -1)]
+        per_day = (app.code or {}).get("per_day", {})
+        if app.code is None:
+            text(c, T("Claude Code — tokens par jour (14 j)", "Claude Code — tokens per day (14 d)"), x + half + 24, y - 8, 12, MUTE)
+            text(c, T("Claude Code n'est pas utilisé sur cet ordinateur", "Claude Code isn't used on this computer"),
+                 x + half + 24 + half / 2, y + 40, 12, MUTE, align="center")
+        else:
+            bar_chart(c, x + half + 24, y, half, 70, [per_day.get(d, 0) for d in days], BLUE,
+                      [(i, d.strftime("%d/%m")) for i, d in enumerate(days) if i % 4 == 1],
+                      T("Claude Code — tokens par jour (14 j)", "Claude Code — tokens per day (14 d)"))
+        y += 116
+        projects = (app.code or {}).get("projects_7d", [])
+        if projects:
+            text(c, T("Projets Claude Code les plus actifs (7 jours)", "Most active Claude Code projects (7 days)"), x, y, 12, MUTE)
+            mx = projects[0][1]
+            for i, (name, n) in enumerate(projects):
+                yy = y + 16 + i * 22
+                text(c, name, x, yy + 10, 12, INK)
+                level_bar(c, x + 200, yy + 3, w - 290, 7, n / mx, BLUE)
+                text(c, fmt_tokens(n), x + w, yy + 10, 12, MUTE, align="right")
+        return False
+
+    def export(self):
+        dlg = Gtk.FileChooserDialog(title=T("Exporter en CSV", "Export to CSV"), parent=self, action=Gtk.FileChooserAction.SAVE)
+        dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_SAVE, Gtk.ResponseType.OK)
+        dlg.set_current_name("claude-usage.csv")
+        dlg.set_do_overwrite_confirmation(True)
+        if dlg.run() == Gtk.ResponseType.OK:
+            write_csv(dlg.get_filename(), self.app)
+        dlg.destroy()
+
+
+def write_csv(path, app):
+    a = app.active
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("time,session_pct,week_pct,session_resets_at,week_resets_at\n")
+        for s in a.history.samples:
+            f.write("%s,%s,%s,%s,%s\n" % (s[0].isoformat(timespec="seconds"), "" if s[1] is None else "%.1f" % s[1],
+                                          "" if s[2] is None else "%.1f" % s[2], s[3].isoformat(timespec="seconds") if s[3] else "",
+                                          s[4].isoformat(timespec="seconds") if s[4] else ""))
+        per_day = (app.code or {}).get("per_day", {})
+        if per_day:
+            f.write("\ndate,claude_code_tokens\n")
+            for d in sorted(per_day):
+                f.write("%s,%d\n" % (d.isoformat(), per_day[d]))
+
+
+# ------------------------------------------------------------------ Mini-widget flottant
+
+class MiniWidget(Gtk.Window):
+    W, H = 286, 64
+
+    def __init__(self, app):
+        super().__init__(title="Claude Usage")
+        self.app = app
+        self.set_decorated(False)
+        self.set_keep_above(True)
+        self.set_skip_taskbar_hint(True)
+        self.set_skip_pager_hint(True)
+        self.stick()
+        self.set_type_hint(Gdk.WindowTypeHint.UTILITY)
+        self.set_default_size(self.W, self.H)
+        self.set_app_paintable(True)
+        visual = self.get_screen().get_rgba_visual()
+        if visual:
+            self.set_visual(visual)
+        pos = app.cfg.get("widget_pos")
+        if pos:
+            self.move(*pos)
+        else:
+            geo = Gdk.Display.get_default().get_primary_monitor().get_workarea() if Gdk.Display.get_default().get_primary_monitor() else None
+            if geo:
+                self.move(geo.x + geo.width - self.W - 24, geo.y + 24)
+        self.connect("draw", self.on_draw)
+        self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.connect("button-press-event", self.on_press)
+        self.connect("configure-event", lambda w, e: app.cfg.set("widget_pos", [e.x, e.y]) or False)
+
+    def on_press(self, _w, e):
+        if e.button == 1:
+            self.begin_move_drag(e.button, int(e.x_root), int(e.y_root), e.time)
+        elif e.button == 3:
+            m = Gtk.Menu()
+            for label, cb in ((T("Statistiques…", "Statistics…"), self.app.show_stats),
+                              (T("Masquer le widget", "Hide widget"), lambda: self.app.toggle_widget(False))):
+                it = Gtk.MenuItem(label=label)
+                it.connect("activate", lambda *_, cb=cb: cb())
+                m.append(it)
+            m.show_all()
+            m.popup_at_pointer(e)
+        return True
+
+    def on_draw(self, _w, c):
+        a = self.app.active
+        c.set_operator(cairo.OPERATOR_SOURCE)
+        c.set_source_rgba(0, 0, 0, 0)
+        c.paint()
+        c.set_operator(cairo.OPERATOR_OVER)
+        round_rect(c, 0, 0, self.W, self.H, 12)
+        c.set_source_rgba(0.11, 0.11, 0.12, 0.92)
+        c.fill()
+        for i, (label, p, rgb, long) in enumerate(((T("5 h", "5 h"), a.p5, ORANGE, False), (T("Sem.", "Wk"), a.p7, BLUE, True))):
+            y = 22 + i * 26
+            text(c, label, 12, y + 4, 11, MUTE)
+            level_bar(c, 50, y - 4, 112, 7, (p.pct or 0) / 100 if p and p.pct is not None else 0, rgb)
+            text(c, pct_text(p), 214, y + 4, 13, INK, True, "right")
+            if p and p.reset:
+                text(c, duration((p.reset - dt.datetime.now()).total_seconds() / 60), self.W - 10, y + 4, 10, MUTE, align="right")
+        return False
+
+
+# ------------------------------------------------------------------ Écran d'accueil
+
+class Onboarding(Gtk.Window):
+    def __init__(self, app):
+        super().__init__(title=T("Bienvenue dans Claude Usage", "Welcome to Claude Usage"))
+        self.app = app
+        self.set_default_size(560, 440)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_icon_name("claude-usage-bar")
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        self.pages = ["welcome", "style", "options"]
+        self.stack.add_named(self.page_welcome(), "welcome")
+        self.stack.add_named(self.page_style(), "style")
+        self.stack.add_named(self.page_options(), "options")
+        nav = Gtk.Box(spacing=8, margin=16)
+        self.dots = Gtk.Label()
+        nav.pack_start(self.dots, False, False, 0)
+        self.next = Gtk.Button()
+        self.next.get_style_context().add_class("suggested-action")
+        self.next.connect("clicked", self.on_next)
+        self.back = Gtk.Button(label=T("Retour", "Back"))
+        self.back.connect("clicked", lambda *_: self.go(-1))
+        nav.pack_end(self.next, False, False, 0)
+        nav.pack_end(self.back, False, False, 0)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.pack_start(self.stack, True, True, 0)
+        box.pack_start(nav, False, False, 0)
+        self.add(box)
+        self.connect("destroy", lambda *_: app.cfg.set("onboarded", True))
+        self.update_nav()
+
+    def heading(self, title, body):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=28)
+        h = Gtk.Label(xalign=0)
+        h.set_markup("<span size='x-large' weight='bold'>%s</span>" % GLib.markup_escape_text(title))
+        b = Gtk.Label(label=body, xalign=0, wrap=True)
+        box.pack_start(h, False, False, 0)
+        box.pack_start(b, False, False, 0)
+        return box
+
+    def page_welcome(self):
+        box = self.heading(T("Bienvenue dans Claude Usage", "Welcome to Claude Usage"),
+                           T("Ton utilisation de Claude d'un coup d'œil : la session de 5 heures et la limite de la semaine, "
+                             "avec des prévisions, des statistiques et des alertes utiles.",
+                             "Your Claude usage at a glance: the 5-hour session and the weekly limit, "
+                             "with forecasts, statistics and helpful alerts."))
+        path = os.path.join(CACHE, "onboarding-rings.png")
+        draw_icon(path, "rings", 42, 18, "", 0, size=160, tile=True)
+        box.pack_start(Gtk.Image.new_from_file(path), True, True, 0)
+        legend = Gtk.Label(xalign=0.5)
+        legend.set_markup(T("<span foreground='#%s'>●</span> Session de 5 h     <span foreground='#%s'>●</span> Semaine",
+                            "<span foreground='#%s'>●</span> 5-hour session     <span foreground='#%s'>●</span> Week")
+                          % ("%02X%02X%02X" % tuple(int(v * 255) for v in ORANGE), "%02X%02X%02X" % tuple(int(v * 255) for v in BLUE)))
+        box.pack_start(legend, False, False, 0)
+        return box
+
+    def page_style(self):
+        box = self.heading(T("Choisis ton style", "Pick your style"),
+                           T("Tu pourras le changer à tout moment dans Options → Style de l'icône.",
+                             "You can change it anytime in Options → Icon style."))
+        grid = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=5, column_spacing=8, row_spacing=8)
+        group = None
+        cur = self.app.cfg.get("icon_style", "rings")
+        for sid, fr, en in App.STYLES:
+            path = os.path.join(CACHE, "onboarding-%s-%s.png" % (THEME, sid))
+            draw_icon(path, sid, 42, 18, "", 0, size=72, tile=True)
+            v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            v.pack_start(Gtk.Image.new_from_file(path), False, False, 0)
+            rb = Gtk.RadioButton.new_with_label_from_widget(group, T(fr, en))
+            group = group or rb
+            rb.set_active(sid == cur)
+            rb.connect("toggled", lambda w, sid=sid: w.get_active() and self.app.set_style(sid))
+            v.pack_start(rb, False, False, 0)
+            grid.add(v)
+        box.pack_start(grid, False, False, 12)
+        return box
+
+    def page_options(self):
+        box = self.heading(T("Dernières options", "Final options"),
+                           T("Tout se règle aussi plus tard dans le menu Options.", "Everything can also be changed later in the Options menu."))
+        for label, state, cb in (
+                (T("Notifications (80 % et 95 %, fin de session)", "Notifications (80% and 95%, session reset)"),
+                 self.app.cfg.get("notifications", True), lambda v: self.app.cfg.set("notifications", v)),
+                (T("Alerte « quota bientôt perdu »", "“Quota about to expire” alert"),
+                 self.app.cfg.get("low_alert", True), lambda v: self.app.cfg.set("low_alert", v)),
+                (T("Mini-widget sur le bureau", "Desktop mini widget"), bool(self.app.widget), self.app.toggle_widget),
+                (T("Lancer au démarrage", "Start at login"), os.path.exists(AUTOSTART),
+                 lambda v: v != os.path.exists(AUTOSTART) and self.app.toggle_autostart())):
+            cb_w = Gtk.CheckButton(label=label)
+            cb_w.set_active(state)
+            cb_w.connect("toggled", lambda w, cb=cb: cb(w.get_active()))
+            box.pack_start(cb_w, False, False, 0)
+        return box
+
+    def go(self, d):
+        i = self.pages.index(self.stack.get_visible_child_name()) + d
+        self.stack.set_visible_child_name(self.pages[max(0, min(len(self.pages) - 1, i))])
+        self.update_nav()
+
+    def on_next(self, *_):
+        if self.stack.get_visible_child_name() == self.pages[-1]:
+            self.destroy()
+        else:
+            self.go(1)
+
+    def update_nav(self):
+        i = self.pages.index(self.stack.get_visible_child_name() or "welcome")
+        self.dots.set_text("  ".join("●" if j == i else "○" for j in range(len(self.pages))))
+        self.back.set_sensitive(i > 0)
+        self.next.set_label(T("C'est parti", "Let's go") if i == len(self.pages) - 1 else T("Suivant", "Next"))
 
 
 def main():
