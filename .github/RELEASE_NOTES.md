@@ -18,4 +18,4 @@ The full source code is in this repository, and these files are built from it by
 
 ---
 
-**FR —** Mac : ouvre le `.dmg`, glisse **Claude Usage** dans **Applications**. Windows : lance `ClaudeUsage-Setup.exe`. Au premier lancement, connecte-toi à claude.ai dans la petite fenêtre. Si le système bloque l'app : Mac → *Réglages Système → Confidentialité et sécurité → Ouvrir quand même* ; Windows → *Informations complémentaires → Exécuter quand même*.
+**FR —** Mac : ouvre le `.dmg`, glisse **Claude Usage** dans **Applications**. Windows : lance `ClaudeUsage-Setup.exe`. Linux : `sudo apt install ./claude-usage-bar_all.deb`. Au premier lancement, connecte-toi à claude.ai dans la petite fenêtre. Si le système bloque l'app : Mac → *Réglages Système → Confidentialité et sécurité → Ouvrir quand même* ; Windows → *Informations complémentaires → Exécuter quand même*.
