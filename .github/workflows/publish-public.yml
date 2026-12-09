@@ -1,0 +1,33 @@
+name: Publish to the public repository
+
+# Runs only in the private development repository (claude-usage-bar-dev).
+# Actions → "Publish to the public repository" → Run workflow: pushes main to the public
+# open-source repository, whose own workflow then builds everything and, if VERSION changed,
+# publishes a GitHub Release (which the apps install automatically).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.repository != 'ybabais/claude-usage-bar'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Push main to ybabais/claude-usage-bar
+        env:
+          TOKEN: ${{ secrets.PUBLIC_REPO_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then echo "::error::Add the PUBLIC_REPO_TOKEN secret first (see CONTRIBUTING.md)."; exit 1; fi
+          PUBLIC="https://x-access-token:${TOKEN}@github.com/ybabais/claude-usage-bar.git"
+          git fetch "$PUBLIC" main:public-main
+          if ! git merge-base --is-ancestor public-main HEAD; then
+            echo "::error::The public repository has commits that are not here yet (for example a merged pull request). Pull them first: git pull https://github.com/ybabais/claude-usage-bar.git main"
+            exit 1
+          fi
+          git push "$PUBLIC" HEAD:main
+          echo "Published version $(cat VERSION) — the public repository is now building it."

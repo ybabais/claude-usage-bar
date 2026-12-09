@@ -21,6 +21,9 @@ permissions:
 
 jobs:
   meta:
+    # In the private development repository, build only on demand (Actions → Run workflow),
+    # to save the free Actions minutes; the public repository builds on every push.
+    if: github.repository == 'ybabais/claude-usage-bar' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
@@ -185,7 +188,7 @@ jobs:
           CTRL
           sed -i 's/^          //' $R/DEBIAN/control
           mkdir -p dist
-          dpkg-deb --root-owner-group --build $R dist/claude-usage-bar_all.deb
+          dpkg-deb -Zxz --root-owner-group --build $R dist/claude-usage-bar_all.deb
           dpkg-deb --info dist/claude-usage-bar_all.deb
       - uses: actions/upload-artifact@v4
         with:
@@ -194,7 +197,7 @@ jobs:
 
   release:
     needs: [meta, macos, windows, linux]
-    if: needs.meta.outputs.release == 'true'
+    if: needs.meta.outputs.release == 'true' && github.repository == 'ybabais/claude-usage-bar'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -212,6 +215,8 @@ jobs:
         with:
           name: linux
           path: dist
+      - name: Checksums (verified by the apps' automatic updates)
+        run: cd dist && sha256sum ClaudeUsage-macOS.dmg ClaudeUsage-Setup.exe claude-usage-bar_all.deb > SHA256SUMS.txt && cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ needs.meta.outputs.version }}
@@ -221,6 +226,7 @@ jobs:
             dist/ClaudeUsage-macOS.dmg
             dist/ClaudeUsage-Setup.exe
             dist/claude-usage-bar_all.deb
+            dist/SHA256SUMS.txt
           body_path: .github/RELEASE_NOTES.md
           generate_release_notes: true
           make_latest: true

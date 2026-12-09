@@ -75,6 +75,8 @@ Root: HKCU; Subkey: "Software\ClaudeUsage"; Flags: uninsdeletekey
 
 [Run]
 Filename: "{app}\ClaudeUsage.exe"; Description: "{cm:LaunchProgram,Claude Usage}"; Flags: nowait postinstall skipifsilent
+; Mise à jour silencieuse lancée par l'app : on la relance automatiquement.
+Filename: "{app}\ClaudeUsage.exe"; Flags: nowait runasoriginaluser; Check: WizardSilent
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/IM ClaudeUsage.exe /F"; Flags: runhidden; RunOnceId: "StopClaudeUsage"

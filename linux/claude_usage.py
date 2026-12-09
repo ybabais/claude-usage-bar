@@ -363,6 +363,28 @@ def code_stats_today():
     return {"tokens": total, "messages": msgs, "projects": top}
 
 
+def extract_from_deb(data, member):
+    """Lit un fichier dans un paquet .deb (archive ar contenant data.tar.*)."""
+    import io
+    import tarfile
+    if data[:8] != b"!<arch>\n":
+        return None
+    pos = 8
+    while pos + 60 <= len(data):
+        name = data[pos:pos + 16].decode().strip().rstrip("/")
+        size = int(data[pos + 48:pos + 58].decode().strip())
+        body = data[pos + 60:pos + 60 + size]
+        pos += 60 + size + (size % 2)
+        if name.startswith("data.tar"):
+            with tarfile.open(fileobj=io.BytesIO(body), mode="r:*") as tf:
+                for cand in ("./" + member, member):
+                    try:
+                        return tf.extractfile(cand).read()
+                    except (KeyError, AttributeError):
+                        continue
+    return None
+
+
 def fmt_tokens(n):
     if n >= 1_000_000:
         return ("%.1f M" % (n / 1e6)).replace(".", "," if FR else ".")
@@ -662,12 +684,84 @@ class App:
             if j and sum(ver(VERSION)) > 0:
                 tag = j.get("tag_name", "").lstrip("v")
                 if ver(tag) > ver(VERSION):
-                    if self.latest != tag:
-                        self.toast(T("Mise à jour disponible", "Update available"), "Claude Usage %s %s" % (tag, T("est disponible.", "is available.")))
+                    first = self.latest != tag
                     self.latest, self.latest_url = tag, j.get("html_url")
+                    assets = {a.get("name"): a.get("browser_download_url") for a in j.get("assets", [])}
+                    self.update_assets = (assets.get("claude-usage-bar_all.deb"), assets.get("SHA256SUMS.txt"))
+                    if self.cfg.get("auto_update", True) and all(self.update_assets) and not self.updating:
+                        self.install_update(tag)
+                    elif first:
+                        self.toast(T("Mise à jour disponible", "Update available"), "Claude Usage %s %s" % (tag, T("est disponible.", "is available.")))
                     self.render()
             return False
         in_thread(fetch, done)
+
+    updating = False
+    update_assets = (None, None)
+
+    def install_update(self, tag):
+        """Télécharge le .deb, vérifie son empreinte SHA-256, puis :
+        - installation dans le dossier de l'utilisateur : remplace le script et redémarre, sans rien demander ;
+        - paquet .deb du système : demande le mot de passe (pkexec) pour l'installer, puis redémarre."""
+        deb_url, sums_url = self.update_assets
+        if not deb_url or not sums_url:
+            webbrowser.open(self.latest_url or "https://github.com/%s/releases/latest" % REPO)
+            return
+        self.updating = True
+        system = os.path.abspath(__file__).startswith("/usr/")
+
+        def fetch():
+            import hashlib
+            req = lambda u: urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "ClaudeUsageBar"}), timeout=120).read()
+            sums = req(sums_url).decode()
+            expected = next((l.split()[0].lower() for l in sums.splitlines() if l.strip().endswith("claude-usage-bar_all.deb")), None)
+            data = req(deb_url)
+            if not expected or hashlib.sha256(data).hexdigest() != expected:
+                return None
+            if system:
+                path = os.path.join(CACHE, "claude-usage-bar_%s_all.deb" % tag)
+                with open(path, "wb") as f:
+                    f.write(data)
+                return ("deb", path)
+            return ("script", extract_from_deb(data, "usr/lib/claude-usage-bar/claude_usage.py"))
+
+        def done(res):
+            self.updating = False
+            if not res or res[1] is None:
+                self.toast(T("Mise à jour disponible", "Update available"), "Claude Usage %s %s" % (tag, T("est disponible.", "is available.")))
+                return False
+            if res[0] == "script":
+                try:
+                    with open(os.path.abspath(__file__), "wb") as f:
+                        f.write(res[1])
+                except OSError:
+                    return False
+                self.toast(T("Claude Usage mis à jour", "Claude Usage updated"), T("Version ", "Version ") + tag)
+                os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
+            else:
+                self.pending_deb = res[1]
+                self.toast(T("Mise à jour %s prête", "Update %s ready") % tag,
+                           T("Clique sur « Installer la mise à jour » dans le menu.", "Click “Install update” in the menu."))
+                self.render()
+            return False
+        in_thread(fetch, done)
+
+    pending_deb = None
+
+    def install_deb(self):
+        if not self.pending_deb:
+            return
+        cmd = ["pkexec", "apt-get", "install", "-y", self.pending_deb]
+
+        def run():
+            return subprocess.call(cmd) == 0
+
+        def done(ok):
+            if ok:
+                subprocess.Popen(["sh", "-c", "sleep 1; claude-usage-bar"], start_new_session=True)
+                Gtk.main_quit()
+            return False
+        in_thread(run, done)
 
     def refresh_code(self):
         def done(s):
@@ -829,9 +923,12 @@ class App:
         self.item(head)
         if self.status_text:
             self.item(("● " if self.status_ind == "none" else "▲ ") + self.status_text, lambda: webbrowser.open("https://status.claude.com"))
-        if self.latest:
+        if self.pending_deb:
+            self.item(T("⬆ Installer la mise à jour %s…", "⬆ Install update %s…") % self.latest, self.install_deb)
+        elif self.latest:
             self.item(T("⬆ Version %s disponible — installer…", "⬆ Version %s available — install…") % self.latest,
-                      lambda: webbrowser.open(self.latest_url or "https://github.com/%s/releases/latest" % REPO))
+                      lambda: self.install_update(self.latest) if all(self.update_assets) else
+                      webbrowser.open(self.latest_url or "https://github.com/%s/releases/latest" % REPO))
         self.sep()
         for label, p, long, week in ((T("Session (5 h)", "Session (5 h)"), a.p5, False, False), (T("Semaine", "Week"), a.p7, True, True)):
             self.item("%s   %s   %s" % (label, bar(p), pct_text(p)))
@@ -899,7 +996,9 @@ class App:
         osub = Gtk.Menu()
         for label, state, cb in ((T("Lancer au démarrage", "Start at login"), os.path.exists(AUTOSTART), self.toggle_autostart),
                                  (T("Notifications", "Notifications"), self.cfg.get("notifications", True),
-                                  lambda: self.cfg.set("notifications", not self.cfg.get("notifications", True)))):
+                                  lambda: self.cfg.set("notifications", not self.cfg.get("notifications", True))),
+                                 (T("Mises à jour automatiques", "Automatic updates"), self.cfg.get("auto_update", True),
+                                  lambda: self.cfg.set("auto_update", not self.cfg.get("auto_update", True)))):
             it = Gtk.CheckMenuItem(label=label)
             it.set_active(state)
             it.connect("toggled", lambda _w, cb=cb: cb())

@@ -4,6 +4,7 @@ import AppKit
 import WebKit
 import UserNotifications
 import Carbon
+import CryptoKit
 
 // MARK: - Textes FR / EN
 
@@ -728,15 +729,73 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
             func parts(_ s: String) -> [Int] { s.split(separator: ".").map { Int($0) ?? 0 } + [0, 0, 0] }
             let a = parts(tag), b = parts(appVersion)
             let newer = (a[0], a[1], a[2]) > (b[0], b[1], b[2]) && b.prefix(3).reduce(0, +) > 0
+            var dmg: String?, sums: String?
+            for asset in (j["assets"] as? [[String: Any]]) ?? [] {
+                if asset["name"] as? String == "ClaudeUsage-macOS.dmg" { dmg = asset["browser_download_url"] as? String }
+                if asset["name"] as? String == "SHA256SUMS.txt" { sums = asset["browser_download_url"] as? String }
+            }
             DispatchQueue.main.async {
                 guard newer else { return }
-                if self.latestVersion != tag {
-                    self.toast(T("Mise à jour disponible", "Update available"), "Claude Usage \(tag)" + T(" est disponible.", " is available."))
-                }
+                let first = self.latestVersion != tag
                 self.latestVersion = tag
                 self.latestURL = j["html_url"] as? String
+                if self.flag("autoUpdate", true), let d = dmg, let s = sums, !self.updating {
+                    self.installUpdate(tag: tag, dmg: d, sums: s)
+                } else if first {
+                    self.toast(T("Mise à jour disponible", "Update available"), "Claude Usage \(tag)" + T(" est disponible.", " is available."))
+                }
                 self.render()
             }
+        }.resume()
+    }
+
+    var updating = false
+
+    /// Mise à jour automatique : télécharge le .dmg, vérifie son empreinte SHA-256 publiée avec la release,
+    /// remplace l'app (un petit script attend qu'elle se ferme), puis la relance.
+    func installUpdate(tag: String, dmg: String, sums: String) {
+        let bundle = Bundle.main.bundlePath
+        guard FileManager.default.isWritableFile(atPath: (bundle as NSString).deletingLastPathComponent),
+              let dmgURL = URL(string: dmg), let sumsURL = URL(string: sums) else { return }
+        updating = true
+        func fail() {
+            DispatchQueue.main.async {
+                self.updating = false
+                self.toast(T("Mise à jour disponible", "Update available"), "Claude Usage \(tag)" + T(" est disponible.", " is available."))
+            }
+        }
+        URLSession.shared.dataTask(with: sumsURL) { sdata, _, _ in
+            guard let sd = sdata, let text = String(data: sd, encoding: .utf8),
+                  let line = text.split(separator: "\n").first(where: { $0.hasSuffix("ClaudeUsage-macOS.dmg") }),
+                  let expected = line.split(separator: " ").first.map({ String($0).lowercased() }) else { fail(); return }
+            URLSession.shared.dataTask(with: dmgURL) { data, _, _ in
+                guard let d = data else { fail(); return }
+                let actual = SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined()
+                guard actual == expected else { fail(); return }
+                let path = NSTemporaryDirectory() + "ClaudeUsage-\(tag).dmg"
+                guard (try? d.write(to: URL(fileURLWithPath: path))) != nil else { fail(); return }
+                let script = """
+                set -e
+                MNT=$(mktemp -d)
+                hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$1" >/dev/null
+                rm -rf "$2.new"
+                ditto "$MNT/Claude Usage.app" "$2.new"
+                hdiutil detach "$MNT" >/dev/null || true
+                xattr -dr com.apple.quarantine "$2.new" 2>/dev/null || true
+                while kill -0 "$3" 2>/dev/null; do sleep 0.3; done
+                rm -rf "$2"
+                mv "$2.new" "$2"
+                open "$2"
+                """
+                DispatchQueue.main.async {
+                    self.toast(T("Mise à jour vers ", "Updating to ") + tag, T("Claude Usage redémarre dans quelques secondes.", "Claude Usage will restart in a few seconds."))
+                    let p = Process()
+                    p.executableURL = URL(fileURLWithPath: "/bin/sh")
+                    p.arguments = ["-c", script, "updater", path, bundle, String(ProcessInfo.processInfo.processIdentifier)]
+                    do { try p.run() } catch { fail(); return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { NSApp.terminate(nil) }
+                }
+            }.resume()
         }.resume()
     }
 
@@ -918,7 +977,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
         notif.state = flag("notifications", true) ? .on : .off
         let hk = action(T("Raccourci ⌃⌥⌘C → nouvelle conversation", "⌃⌥⌘C shortcut → new chat"), #selector(toggleHotKey))
         hk.state = flag("hotkey", true) ? .on : .off
-        [login, notif, hk].forEach { opt.addItem($0) }
+        let au = action(T("Mises à jour automatiques", "Automatic updates"), #selector(toggleAutoUpdate))
+        au.state = flag("autoUpdate", true) ? .on : .off
+        [login, notif, hk, au].forEach { opt.addItem($0) }
         optItem.submenu = opt
         menu.addItem(optItem)
         menu.addItem(.separator())
@@ -932,6 +993,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
     @objc func openUsage() { NSWorkspace.shared.open(URL(string: "https://claude.ai/settings/usage")!) }
     @objc func openStatus() { NSWorkspace.shared.open(URL(string: "https://status.claude.com")!) }
     @objc func openUpdate() { NSWorkspace.shared.open(URL(string: latestURL ?? "https://github.com/\(repo)/releases/latest")!) }
+    @objc func toggleAutoUpdate() { defaults.set(!flag("autoUpdate", true), forKey: "autoUpdate") }
     @objc func toggleNotifications() { defaults.set(!flag("notifications", true), forKey: "notifications") }
     @objc func toggleHotKey() { let on = !flag("hotkey", true); defaults.set(on, forKey: "hotkey"); setHotKey(on) }
 

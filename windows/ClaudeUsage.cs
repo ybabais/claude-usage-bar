@@ -454,7 +454,7 @@ namespace ClaudeUsage
         public string LatestVersion, LatestUrl;
         public string StatusIndicator = "", StatusText;
 
-        ToolStripMenuItem statusItem, connectItem, updateItem, accountsMenu, numberItem, startupItem, pinItem, notifItem, hotkeyItem;
+        ToolStripMenuItem statusItem, connectItem, updateItem, accountsMenu, numberItem, startupItem, pinItem, notifItem, hotkeyItem, autoUpdateItem;
         bool numberMode;
 
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -809,7 +809,21 @@ namespace ClaudeUsage
                         bool first = LatestVersion != tag;
                         LatestVersion = tag;
                         LatestUrl = j["html_url"] as string;
-                        if (first) Toast(L.T("Mise à jour disponible", "Update available"), "Claude Usage " + tag + L.T(" est disponible.", " is available."));
+                        string setupUrl = null, sumsUrl = null;
+                        var assets = j.ContainsKey("assets") ? j["assets"] as System.Collections.IEnumerable : null;
+                        if (assets != null)
+                            foreach (var o in assets)
+                            {
+                                var asset = o as Dictionary<string, object>;
+                                if (asset == null) continue;
+                                string name = asset["name"] as string, url = asset["browser_download_url"] as string;
+                                if (name == "ClaudeUsage-Setup.exe") setupUrl = url;
+                                if (name == "SHA256SUMS.txt") sumsUrl = url;
+                            }
+                        if (Settings.Flag("AutoUpdate", true) && setupUrl != null && sumsUrl != null && !updating)
+                            InstallUpdate(tag, setupUrl, sumsUrl);
+                        else if (first)
+                            Toast(L.T("Mise à jour disponible", "Update available"), "Claude Usage " + tag + L.T(" est disponible.", " is available."));
                         UpdateUI();
                     }
                 }
@@ -818,6 +832,47 @@ namespace ClaudeUsage
         }
 
         public void OpenUpdate() { Open(LatestUrl ?? "https://github.com/" + Repo + "/releases/latest"); }
+
+        bool updating;
+
+        // Mise à jour automatique : télécharge l'installateur, vérifie son empreinte SHA-256 publiée avec la release,
+        // le lance en mode silencieux (il ferme l'app, la remplace et la relance), puis quitte.
+        async void InstallUpdate(string tag, string setupUrl, string sumsUrl)
+        {
+            updating = true;
+            try
+            {
+                byte[] setup;
+                string sums;
+                using (var c = Http())
+                {
+                    c.Timeout = TimeSpan.FromMinutes(5);
+                    sums = await c.GetStringAsync(sumsUrl);
+                    setup = await c.GetByteArrayAsync(setupUrl);
+                }
+                string expected = null;
+                foreach (var line in sums.Split('\n'))
+                {
+                    var parts = line.Trim().Split(new[] { ' ', '*' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length == 2 && parts[1] == "ClaudeUsage-Setup.exe") expected = parts[0].ToLowerInvariant();
+                }
+                string actual;
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                    actual = BitConverter.ToString(sha.ComputeHash(setup)).Replace("-", "").ToLowerInvariant();
+                if (expected == null || expected != actual) throw new Exception("checksum");
+                string path = Path.Combine(Path.GetTempPath(), "ClaudeUsage-Setup-" + tag + ".exe");
+                File.WriteAllBytes(path, setup);
+                Toast(L.T("Mise à jour vers ", "Updating to ") + tag, L.T("Claude Usage redémarre dans quelques secondes.", "Claude Usage will restart in a few seconds."));
+                await Task.Delay(1500);
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART") { UseShellExecute = true });
+                Quit();
+            }
+            catch
+            {
+                updating = false;
+                Toast(L.T("Mise à jour disponible", "Update available"), "Claude Usage " + tag + L.T(" est disponible.", " is available."));
+            }
+        }
 
         void RefreshCode()
         {
@@ -894,8 +949,9 @@ namespace ClaudeUsage
                 Settings.SetFlag("HotKey", on);
                 if (on) hotkey.Register(); else hotkey.Unregister();
             });
+            autoUpdateItem = Item(L.T("Mises à jour automatiques", "Automatic updates"), () => Settings.SetFlag("AutoUpdate", !Settings.Flag("AutoUpdate", true)));
             var options = new ToolStripMenuItem(L.T("Options", "Options"));
-            options.DropDownItems.AddRange(new ToolStripItem[] { numberItem, pinItem, startupItem, notifItem, hotkeyItem });
+            options.DropDownItems.AddRange(new ToolStripItem[] { numberItem, pinItem, startupItem, notifItem, hotkeyItem, autoUpdateItem });
 
             ctx.Items.Add(statusItem);
             ctx.Items.Add(connectItem);
@@ -919,6 +975,7 @@ namespace ClaudeUsage
                 startupItem.Checked = StartupEnabled();
                 notifItem.Checked = Settings.Flag("Notifications", true);
                 hotkeyItem.Checked = Settings.Flag("HotKey", true);
+                autoUpdateItem.Checked = Settings.Flag("AutoUpdate", true);
                 pinItem.Visible = TrayEntries().Count > 0;
                 pinItem.Checked = IsPinned();
                 BuildAccountsMenu();
