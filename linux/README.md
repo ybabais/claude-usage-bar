@@ -1,12 +1,30 @@
-# Linux (planned)
+# Linux
 
-Not available yet. The plan, so anyone can pick it up:
+An indicator for the top bar / system tray (AppIndicator / StatusNotifierItem), written in Python with GTK and WebKitGTK.
 
-- **Tray icon**: StatusNotifierItem / AppIndicator (GNOME needs the *AppIndicator* extension; KDE, Cinnamon, XFCE support it natively).
-- **Language**: Python 3 with GTK + `AyatanaAppIndicator3`, or Rust with `ksni` — single file, no build step preferred.
-- **Data**:
-  1. Claude Code token from `~/.claude/.credentials.json` → `GET https://api.anthropic.com/api/oauth/usage` (header `anthropic-beta: oauth-2025-04-20`).
-  2. Otherwise a claude.ai session through WebKitGTK (same JavaScript as the macOS/Windows versions: `/api/organizations` then `/api/organizations/{id}/usage`).
-- **Same look**: inner orange ring = 5‑hour session (`#D97757`), outer blue ring = week (`#5B8DEF`); menu with level bars, reset times, refresh, open usage settings, start at login (`~/.config/autostart/`), quit.
+## Install
 
-Pull requests welcome.
+**Debian, Ubuntu, Linux Mint, Pop!_OS…** — download `claude-usage-bar_all.deb` from [Releases](https://github.com/ybabais/claude-usage-bar/releases/latest), then:
+
+```bash
+sudo apt install ./claude-usage-bar_all.deb
+```
+
+**Other distributions** — install the dependencies, then run the installer from this folder:
+
+| Distribution | Dependencies |
+| --- | --- |
+| Fedora | `sudo dnf install python3-gobject gtk3 libayatana-appindicator-gtk3 webkit2gtk4.1 libnotify` |
+| Arch | `sudo pacman -S python-gobject gtk3 libayatana-appindicator webkit2gtk-4.1 libnotify` |
+
+```bash
+bash linux/install.sh
+```
+
+**GNOME** hides tray icons by default: install the *AppIndicator and KStatusNotifierItem Support* extension (preinstalled on Ubuntu). KDE, Xfce, Cinnamon, MATE and Budgie show it out of the box.
+
+## Notes
+
+- The indicator shows the rings and `42% · 18%` next to them; click it for the details menu.
+- A global shortcut is not included on Linux (it depends on X11/Wayland and the desktop): bind `xdg-open https://claude.ai/new` to a key in your desktop's keyboard settings if you want one.
+- Data lives in `~/.local/share/claude-usage-bar` and settings in `~/.config/claude-usage-bar`.

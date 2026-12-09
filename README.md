@@ -1,16 +1,21 @@
 # Claude Usage Bar
 
-**See your Claude plan usage at a glance — the 5‑hour session limit and the weekly limit — right in your macOS menu bar or Windows system tray.**
+**See your Claude plan usage at a glance — the 5‑hour session limit and the weekly limit — in your macOS menu bar, Windows system tray or Linux top bar.**
 
 [🇫🇷 Lire en français](README.fr.md)
 
 ![Preview](docs/preview.svg)
 
 - **Two rings, two limits**: the inner orange ring is your current 5‑hour session, the outer blue ring is your week.
-- **Menu bar only** on macOS (no window, no Dock icon) and **tray only** on Windows.
-- Click it for details: percentage, a level bar and the time left before each limit resets, plus per‑model weekly limits when your plan has them.
-- Refreshes every 5 minutes, launches at login, follows light and dark mode.
-- Tiny and dependency‑free: one Swift file on macOS, one C# file on Windows, both compiled on your own machine.
+- **Forecast**: “At this pace, limit reached around 16:40”, computed from your recent usage.
+- **Smart notifications**: at 80 % and 95 %, and the moment your 5‑hour session resets.
+- **History**: your week over the last 7 days and your busiest hours.
+- **Claude Code today**: tokens used today, per project, read locally from Claude Code's logs.
+- **Per‑model limits** (Opus, Sonnet) when your plan has them.
+- **Multiple accounts** (personal and work) side by side.
+- **Claude status**: a dot tells you when Claude has an incident.
+- **Update check** against GitHub Releases, **global shortcut** for a new chat (⌃⌥⌘C on macOS, Ctrl+Alt+Shift+C on Windows).
+- English and French, light and dark mode, launches at login. No window, no Dock or taskbar entry.
 
 > **Unofficial project.** Not affiliated with or endorsed by Anthropic. It reads the same numbers as [claude.ai/settings/usage](https://claude.ai/settings/usage) through endpoints that are not publicly documented, so it may stop working if they change.
 
@@ -20,14 +25,15 @@
 | --- | --- | --- |
 | macOS 12+ | ✅ | Menu bar, top right (⌘‑drag it next to the battery) |
 | Windows 10 / 11 | ✅ | System tray, bottom right |
-| Linux | 🗓️ Planned | See [linux/](linux/README.md) |
+| Linux (GNOME, KDE, Xfce, Cinnamon…) | ✅ | Top bar / system tray (GNOME needs the *AppIndicator* extension) |
 
 ## Install
 
 Download the latest installer from **[Releases](https://github.com/ybabais/claude-usage-bar/releases/latest)**:
 
 - **macOS 12+** (Apple silicon and Intel): `ClaudeUsage-macOS.dmg` — open it and drag **Claude Usage** into **Applications**. Then hold **⌘** and drag the icon in the menu bar to place it next to the battery.
-- **Windows 10 / 11**: `ClaudeUsage-Setup.exe` — run it and click through. If the icon is hidden behind the **^** arrow, drag it onto the taskbar. Right‑click → *Show percentage in icon* swaps the rings for a big number.
+- **Windows 10 / 11**: `ClaudeUsage-Setup.exe` — run it and click through. The icon stays visible on the taskbar. Right‑click → *Options → Show percentage in icon* swaps the rings for a big number.
+- **Linux (Debian, Ubuntu, Mint…)**: `claude-usage-bar_all.deb` — `sudo apt install ./claude-usage-bar_all.deb`, then launch *Claude Usage* from your apps. Other distributions: see [linux/](linux/README.md).
 
 The app is not signed with a paid certificate, so the system warns you once. On macOS: **System Settings → Privacy & Security → Open Anyway**. On Windows: **More info → Run anyway**.
 
@@ -67,7 +73,7 @@ Both return `five_hour` and `seven_day` objects with a `utilization` percentage 
 
 ## Contributing
 
-Issues and pull requests are welcome — especially the Linux version and an English translation of the interface (it is in French for now). Every push is compiled on macOS and Windows by GitHub Actions.
+Issues and pull requests are welcome — new translations, widgets, more Linux desktops. Every push is built on macOS, Windows and Linux by GitHub Actions.
 
 ## License
 

@@ -1,16 +1,21 @@
 # Claude Usage Bar
 
-**Ton utilisation de Claude d'un coup d'œil — la limite de session de 5 h et la limite hebdomadaire — dans la barre de menus du Mac ou la zone de notification de Windows.**
+**Ton utilisation de Claude d'un coup d'œil — la limite de session de 5 h et la limite hebdomadaire — dans la barre de menus du Mac, la zone de notification de Windows ou la barre du haut sous Linux.**
 
 [🇬🇧 Read in English](README.md)
 
 ![Aperçu](docs/preview.svg)
 
 - **Deux anneaux, deux limites** : l'anneau intérieur orange pour la session de 5 h, l'anneau extérieur bleu pour la semaine.
-- **Uniquement dans la barre de menus** sur Mac (pas de fenêtre, pas d'icône dans le Dock) et **dans la zone de notification** sur Windows.
-- Un clic affiche le détail : pourcentage, barre de niveau et temps restant avant chaque réinitialisation, plus les limites par modèle si ton abonnement en a.
-- Mise à jour toutes les 5 minutes, lancement au démarrage, thème clair et sombre.
-- Léger et sans dépendance : un seul fichier Swift sur Mac, un seul fichier C# sur Windows, compilés sur ta propre machine.
+- **Prévision** : « À ce rythme, limite atteinte vers 16 h 40 », calculée d'après ton utilisation récente.
+- **Notifications intelligentes** : à 80 % et 95 %, et au moment où ta session de 5 h se réinitialise.
+- **Historique** : ta semaine sur 7 jours et tes heures les plus chargées.
+- **Claude Code aujourd'hui** : tokens utilisés aujourd'hui, par projet, lus en local dans les journaux de Claude Code.
+- **Limites par modèle** (Opus, Sonnet) quand ton abonnement en a.
+- **Plusieurs comptes** (perso et pro) côte à côte.
+- **État de Claude** : un point t'indique quand Claude a un incident.
+- **Vérification des mises à jour** sur GitHub, **raccourci global** pour une nouvelle conversation (⌃⌥⌘C sur Mac, Ctrl+Alt+Maj+C sur Windows).
+- Français et anglais, thème clair et sombre, lancement au démarrage. Pas de fenêtre, ni d'icône dans le Dock ou la barre des tâches.
 
 > **Projet non officiel.** Sans lien avec Anthropic. Il lit les mêmes chiffres que [claude.ai/settings/usage](https://claude.ai/settings/usage) via des adresses non documentées publiquement : il peut cesser de fonctionner si elles changent.
 
@@ -20,14 +25,15 @@
 | --- | --- | --- |
 | macOS 12+ | ✅ | Barre de menus, en haut à droite (⌘ + glisser pour la mettre à côté de la batterie) |
 | Windows 10 / 11 | ✅ | Zone de notification, en bas à droite |
-| Linux | 🗓️ Prévu | Voir [linux/](linux/README.md) |
+| Linux (GNOME, KDE, Xfce, Cinnamon…) | ✅ | Barre du haut / zone de notification (GNOME : extension *AppIndicator* requise) |
 
 ## Installation
 
 Télécharge le dernier installateur dans **[Releases](https://github.com/ybabais/claude-usage-bar/releases/latest)** :
 
 - **macOS 12+** (Apple silicon et Intel) : `ClaudeUsage-macOS.dmg` — ouvre-le et glisse **Claude Usage** dans **Applications**. Ensuite, maintiens **⌘** et fais glisser l'icône de la barre de menus à côté de la batterie.
-- **Windows 10 / 11** : `ClaudeUsage-Setup.exe` — lance-le et suis l'installation. Si l'icône est cachée derrière la flèche **^**, fais-la glisser dans la barre des tâches. Clic droit → *Afficher le pourcentage dans l'icône* remplace les anneaux par un grand chiffre.
+- **Windows 10 / 11** : `ClaudeUsage-Setup.exe` — lance-le et suis l'installation. L'icône reste visible dans la barre des tâches. Clic droit → *Options → Afficher le pourcentage dans l'icône* remplace les anneaux par un grand chiffre.
+- **Linux (Debian, Ubuntu, Mint…)** : `claude-usage-bar_all.deb` — `sudo apt install ./claude-usage-bar_all.deb`, puis lance *Claude Usage* depuis tes applications. Autres distributions : voir [linux/](linux/README.md).
 
 L'app n'est pas signée avec un certificat payant : le système prévient une fois. Sur Mac : **Réglages Système → Confidentialité et sécurité → Ouvrir quand même**. Sur Windows : **Informations complémentaires → Exécuter quand même**.
 
@@ -67,7 +73,7 @@ Les deux renvoient `five_hour` et `seven_day`, chacun avec un pourcentage `utili
 
 ## Contribuer
 
-Les issues et pull requests sont bienvenues — surtout pour la version Linux. Chaque push est compilé sur macOS et Windows par GitHub Actions.
+Les issues et pull requests sont bienvenues — nouvelles traductions, widgets, autres bureaux Linux. Chaque push est compilé sur macOS, Windows et Linux par GitHub Actions.
 
 ## Licence
 

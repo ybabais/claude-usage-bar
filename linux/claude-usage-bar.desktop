@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Claude Usage
+GenericName=Claude usage limits
+Comment=Claude 5-hour and weekly usage in the top bar
+Comment[fr]=Utilisation Claude (5 h et semaine) dans la barre du haut
+Exec=claude-usage-bar
+Icon=claude-usage-bar
+Categories=Utility;
+Terminal=false
+StartupNotify=false

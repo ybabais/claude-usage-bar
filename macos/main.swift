@@ -229,9 +229,9 @@ struct CodeStats {
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let iso2 = ISO8601DateFormatter()
         func rx(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p) }
-        let rTs = rx(#""timestamp":"([^"]+)""#), rCwd = rx(#""cwd":"((?:[^"\\]|\\.)*)""#)
-        let rId = rx(#""message":\{[^{}]*?"id":"([^"]+)""#), rReq = rx(#""requestId":"([^"]+)""#)
-        let fields = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].map { rx("\"\($0)\":(\\d+)") }
+        let rTs = rx(#""timestamp"\s*:\s*"([^"]+)""#), rCwd = rx(#""cwd"\s*:\s*"((?:[^"\\]|\\.)*)""#)
+        let rId = rx(#""message"\s*:\s*\{[^{}]*?"id"\s*:\s*"([^"]+)""#), rReq = rx(#""requestId"\s*:\s*"([^"]+)""#)
+        let fields = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].map { rx("\"\($0)\"\\s*:\\s*(\\d+)") }
         func first(_ r: NSRegularExpression, _ s: String) -> String? {
             guard let m = r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)), let g = Range(m.range(at: 1), in: s) else { return nil }
             return String(s[g])

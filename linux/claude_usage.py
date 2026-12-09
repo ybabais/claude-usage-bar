@@ -1,0 +1,926 @@
+#!/usr/bin/env python3
+"""Claude Usage pour Linux : indicateur dans la barre du haut (AppIndicator) qui montre l'utilisation
+Claude (session de 5 h et semaine), avec prévisions, historique, statistiques Claude Code et plusieurs comptes.
+
+Dépendances (Debian/Ubuntu) : python3-gi python3-gi-cairo gir1.2-gtk-3.0
+gir1.2-ayatanaappindicator3-0.1 gir1.2-webkit2-4.1 (ou 4.0) ; gir1.2-notify-0.7 conseillé.
+"""
+import datetime as dt
+import glob
+import json
+import locale
+import math
+import os
+import re
+import subprocess
+import sys
+import threading
+import urllib.request
+import uuid
+import webbrowser
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk  # noqa: E402
+
+try:
+    gi.require_version("AyatanaAppIndicator3", "0.1")
+    from gi.repository import AyatanaAppIndicator3 as AppIndicator  # noqa: E402
+except (ValueError, ImportError):
+    gi.require_version("AppIndicator3", "0.1")
+    from gi.repository import AppIndicator3 as AppIndicator  # noqa: E402
+
+try:
+    gi.require_version("WebKit2", "4.1")
+except ValueError:
+    gi.require_version("WebKit2", "4.0")
+from gi.repository import WebKit2  # noqa: E402
+
+try:
+    gi.require_version("Notify", "0.7")
+    from gi.repository import Notify  # noqa: E402
+    Notify.init("Claude Usage")
+except (ValueError, ImportError):
+    Notify = None
+
+import cairo  # noqa: E402
+
+VERSION = "0.0.0"  # remplacé à la compilation du paquet
+REPO = "ybabais/claude-usage-bar"
+
+# ------------------------------------------------------------------ Textes FR / EN
+
+_lang = (os.environ.get("LANGUAGE") or os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES")
+         or os.environ.get("LANG") or (locale.getlocale()[0] or "en"))
+FR = _lang.lower().startswith("fr")
+
+
+def T(fr, en):
+    return fr if FR else en
+
+
+def hhmm(d):
+    return d.strftime("%H:%M") if FR else d.strftime("%I:%M %p").lstrip("0")
+
+
+DAYS_FR = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
+DAYS_EN = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+# ------------------------------------------------------------------ Chemins
+
+HOME = os.path.expanduser("~")
+DATA = os.path.join(os.environ.get("XDG_DATA_HOME", os.path.join(HOME, ".local", "share")), "claude-usage-bar")
+CONF = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config")), "claude-usage-bar")
+CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.join(HOME, ".cache")), "claude-usage-bar")
+AUTOSTART = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config")), "autostart", "claude-usage-bar.desktop")
+for d in (DATA, CONF, CACHE):
+    os.makedirs(d, exist_ok=True)
+
+
+def claude_dir():
+    return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
+
+
+class Config:
+    path = os.path.join(CONF, "config.json")
+
+    def __init__(self):
+        try:
+            with open(self.path) as f:
+                self.data = json.load(f)
+        except (OSError, ValueError):
+            self.data = {}
+
+    def get(self, k, default=None):
+        return self.data.get(k, default)
+
+    def set(self, k, v):
+        self.data[k] = v
+        try:
+            with open(self.path, "w") as f:
+                json.dump(self.data, f, indent=1)
+        except OSError:
+            pass
+
+
+# ------------------------------------------------------------------ Données
+
+USAGE_JS = r"""
+(async () => {
+  const send = (o) => window.webkit.messageHandlers.cu.postMessage(JSON.stringify(o));
+  const norm = (b) => {
+    if (!b || b.five_hour || b.seven_day || !Array.isArray(b.limits)) return b;
+    const out = Object.assign({}, b);
+    for (const l of b.limits) {
+      if (!l || typeof l !== 'object') continue;
+      const txt = JSON.stringify([Object.keys(l), Object.values(l).filter(v => typeof v === 'string' && !/\d{4}-\d\d-\d\dT/.test(v))]).toLowerCase();
+      const model = (txt.match(/opus|sonnet|haiku/) || [null])[0];
+      const kind = /5h|five|hour|session/.test(txt) ? 'five_hour' : /7d|seven|week/.test(txt) ? (model ? 'seven_day_' + model : 'seven_day') : null;
+      if (!kind || out[kind]) continue;
+      let u = l.utilization ?? l.percent ?? l.percentage ?? l.used_percent ?? l.usage;
+      if (typeof u === 'string') u = parseFloat(u);
+      if (typeof u !== 'number' || isNaN(u)) continue;
+      if (u <= 1 && !Number.isInteger(u)) u = u * 100;
+      let r = l.resets_at ?? l.reset_at ?? l.resetsAt ?? l.ends_at ?? null;
+      if (typeof r === 'number') r = new Date(r < 1e12 ? r * 1000 : r).toISOString();
+      out[kind] = { utilization: u, resets_at: r };
+    }
+    return out;
+  };
+  try {
+    let who = null;
+    try { const a = await fetch('/api/account', { credentials: 'include' }); if (a.ok) { const j = await a.json(); who = j.email_address || j.full_name || j.display_name || null; } } catch (e) {}
+    const o = await fetch('/api/organizations', { credentials: 'include' });
+    if (!o.ok) { send({ kind: 'usage', status: o.status }); return; }
+    const orgs = (await o.json()) || [];
+    const isChat = (x) => (x.capabilities || []).includes('chat');
+    const ordered = orgs.filter(isChat).concat(orgs.filter(x => !isChat(x)));
+    const diag = { orgs: orgs.map(x => ({ capabilities: x.capabilities || [] })), tried: [] };
+    let first = null;
+    for (const org of ordered) {
+      const r = await fetch('/api/organizations/' + org.uuid + '/usage', { credentials: 'include' });
+      let body = null;
+      try { body = norm(await r.json()); } catch (e) {}
+      diag.tried.push({ status: r.status, body: body });
+      if (r.ok && body && (body.five_hour || body.seven_day)) { send({ kind: 'usage', status: 200, body: body, who: who, diag: diag }); return; }
+      if (!first) first = { status: r.status, body: body };
+    }
+    send({ kind: 'usage', status: first ? first.status : 404, body: first ? first.body : null, who: who, diag: diag });
+  } catch (e) { send({ kind: 'usage', status: 0, diag: { error: String(e) } }); }
+})();
+"""
+
+LOGIN_JS = r"""
+(async () => {
+  try { const r = await fetch('/api/organizations', { credentials: 'include' }); window.webkit.messageHandlers.cu.postMessage(JSON.stringify({ kind: 'login', status: r.status })); }
+  catch (e) {}
+})();
+"""
+
+
+def parse_date(s):
+    if not isinstance(s, str):
+        return None
+    s = re.sub(r"\.\d+", "", s).replace("Z", "+00:00")
+    try:
+        return dt.datetime.fromisoformat(s).astimezone().replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
+class Period:
+    def __init__(self, pct, reset):
+        self.pct, self.reset = pct, reset
+
+
+def period(obj):
+    if not isinstance(obj, dict) or obj.get("utilization") is None:
+        return None
+    try:
+        return Period(float(obj["utilization"]), parse_date(obj.get("resets_at")))
+    except (TypeError, ValueError):
+        return None
+
+
+def pct_text(p):
+    return "–" if p is None or p.pct is None else "%d %%" % round(p.pct)
+
+
+def reset_text(d, long):
+    if d is None:
+        return ""
+    s = (d - dt.datetime.now()).total_seconds()
+    if s <= 0:
+        return T("Réinitialisé", "Reset")
+    h, m = int(s // 3600), int((s % 3600) // 60)
+    if not long or h < 24:
+        return T("Réinitialisation dans ", "Resets in ") + ("%d h " % h if h else "") + "%d min" % m
+    day = (DAYS_FR if FR else DAYS_EN)[d.weekday()]
+    return T("Réinitialisation ", "Resets ") + day + " " + hhmm(d)
+
+
+def bar(p, n=12):
+    if p is None or p.pct is None:
+        return "▱" * n
+    k = int(round(max(0, min(100, p.pct)) / 100 * n))
+    return "▰" * k + "▱" * (n - k)
+
+
+SPARK = "▁▂▃▄▅▆▇█"
+
+
+def spark(values):
+    mx = max(values) if values else 0
+    if mx <= 0:
+        return ""
+    return "".join(SPARK[min(7, int(v / mx * 7.999))] if v > 0 else "▁" for v in values)
+
+
+# ------------------------------------------------------------------ Historique et prévisions
+
+class History:
+    def __init__(self, account_id):
+        self.path = os.path.join(DATA, "history-%s.csv" % account_id)
+        self.samples = []
+        try:
+            with open(self.path) as f:
+                for line in f:
+                    p = line.strip().split(";")
+                    if len(p) < 5 or not p[0]:
+                        continue
+
+                    def d(x):
+                        return dt.datetime.fromtimestamp(float(x)) if x and float(x) > 0 else None
+
+                    def n(x):
+                        return float(x) if x else None
+                    self.samples.append((d(p[0]), n(p[1]), n(p[2]), d(p[3]), d(p[4])))
+        except (OSError, ValueError):
+            pass
+
+    def add(self, p5, p7):
+        now = dt.datetime.now()
+        self.samples.append((now, p5 and p5.pct, p7 and p7.pct, p5 and p5.reset, p7 and p7.reset))
+        cutoff = now - dt.timedelta(days=8)
+        self.samples = [s for s in self.samples if s[0] >= cutoff]
+
+        def u(x):
+            return str(int(x.timestamp())) if x else "0"
+
+        def n(x):
+            return "%.2f" % x if x is not None else ""
+        try:
+            with open(self.path, "w") as f:
+                for s in self.samples:
+                    f.write("%s;%s;%s;%s;%s\n" % (u(s[0]), n(s[1]), n(s[2]), u(s[3]), u(s[4])))
+        except OSError:
+            pass
+
+    def delete(self):
+        try:
+            os.remove(self.path)
+        except OSError:
+            pass
+
+    @staticmethod
+    def _same(a, b):
+        return a is not None and b is not None and abs((a - b).total_seconds()) < 180
+
+    def forecast(self, week, now_p):
+        if now_p is None or now_p.pct is None or now_p.reset is None:
+            return None
+        p = now_p.pct
+        if p >= 100:
+            return T("Limite atteinte", "Limit reached")
+        now = dt.datetime.now()
+        look = dt.timedelta(hours=24 if week else 1.5)
+        pi, ri = (2, 4) if week else (1, 3)
+        pts = [s for s in self.samples if self._same(s[ri], now_p.reset) and s[0] > now - look and s[pi] is not None]
+        if len(pts) < 2:
+            return None
+        hours = (now - pts[0][0]).total_seconds() / 3600
+        if hours < 0.15:
+            return None
+        rate = (p - pts[0][pi]) / hours
+        if rate <= 0.05:
+            return T("Rythme calme : pas de risque d'atteindre la limite", "Quiet pace: no risk of hitting the limit")
+        eta = now + dt.timedelta(hours=(100 - p) / rate)
+        if eta >= now_p.reset:
+            return T("À ce rythme, tu n'atteindras pas la limite", "At this pace you won't hit the limit")
+        when = ("" if eta.date() == now.date() else (DAYS_FR if FR else DAYS_EN)[eta.weekday()] + " ") + hhmm(eta)
+        return T("⚠ À ce rythme, limite atteinte vers ", "⚠ At this pace, limit reached around ") + when
+
+    def busy_hours(self):
+        h = [0.0] * 24
+        cutoff = dt.datetime.now() - dt.timedelta(days=7)
+        for a, b in zip(self.samples, self.samples[1:]):
+            if b[0] < cutoff or a[1] is None or b[1] is None or not self._same(a[3], b[3]):
+                continue
+            if b[1] > a[1]:
+                h[b[0].hour] += b[1] - a[1]
+        return h
+
+    def week_days(self):
+        """Utilisation hebdomadaire maximale de chacun des 7 derniers jours."""
+        today = dt.date.today()
+        out = []
+        for i in range(6, -1, -1):
+            day = today - dt.timedelta(days=i)
+            vals = [s[2] for s in self.samples if s[0].date() == day and s[2] is not None]
+            out.append(max(vals) if vals else 0)
+        return out
+
+
+# ------------------------------------------------------------------ Statistiques Claude Code
+
+RX_TS = re.compile(r'"timestamp"\s*:\s*"([^"]+)"')
+RX_CWD = re.compile(r'"cwd"\s*:\s*"((?:[^"\\]|\\.)*)"')
+RX_ID = re.compile(r'"message"\s*:\s*\{[^{}]*?"id"\s*:\s*"([^"]+)"')
+RX_REQ = re.compile(r'"requestId"\s*:\s*"([^"]+)"')
+RX_FIELDS = [re.compile(r'"%s"\s*:\s*(\d+)' % f) for f in
+             ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")]
+
+
+def code_stats_today():
+    root = os.path.join(claude_dir(), "projects")
+    if not os.path.isdir(root):
+        return None
+    today = dt.date.today()
+    start = dt.datetime.combine(today, dt.time()).timestamp()
+    total, msgs, seen, per = 0, 0, set(), {}
+    for path in glob.glob(os.path.join(root, "**", "*.jsonl"), recursive=True):
+        try:
+            if os.path.getmtime(path) < start:
+                continue
+            fallback = os.path.basename(os.path.dirname(path))
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if '"usage"' not in line:
+                        continue
+                    m = RX_TS.search(line)
+                    d = parse_date(m.group(1)) if m else None
+                    if d is None or d.date() != today:
+                        continue
+                    mid = RX_ID.search(line)
+                    if mid:
+                        req = RX_REQ.search(line)
+                        key = mid.group(1) + "|" + (req.group(1) if req else "")
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                    t = sum(int(r.search(line).group(1)) for r in RX_FIELDS if r.search(line))
+                    if not t:
+                        continue
+                    c = RX_CWD.search(line)
+                    proj = os.path.basename(c.group(1).replace("\\\\", "\\").rstrip("/\\")) if c else fallback
+                    total += t
+                    msgs += 1
+                    per[proj or fallback] = per.get(proj or fallback, 0) + t
+        except OSError:
+            continue
+    top = sorted(per.items(), key=lambda kv: -kv[1])[:3]
+    return {"tokens": total, "messages": msgs, "projects": top}
+
+
+def fmt_tokens(n):
+    if n >= 1_000_000:
+        return ("%.1f M" % (n / 1e6)).replace(".", "," if FR else ".")
+    if n >= 1000:
+        return "%d k" % round(n / 1000)
+    return str(n)
+
+
+# ------------------------------------------------------------------ Réseau
+
+def http_json(url, headers=None, timeout=15):
+    req = urllib.request.Request(url, headers=dict({"User-Agent": "ClaudeUsageBar/" + VERSION}, **(headers or {})))
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.status, json.loads(r.read().decode("utf-8"))
+
+
+def read_token():
+    try:
+        with open(os.path.join(claude_dir(), ".credentials.json")) as f:
+            return json.load(f)["claudeAiOauth"]["accessToken"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def in_thread(fn, done):
+    def run():
+        try:
+            res = fn()
+        except Exception:  # noqa: BLE001
+            res = None
+        GLib.idle_add(done, res)
+    threading.Thread(target=run, daemon=True).start()
+
+
+# ------------------------------------------------------------------ Compte claude.ai
+
+class Account:
+    def __init__(self, app, aid, name):
+        self.app, self.id, self.name = app, aid, name
+        base = os.path.join(DATA, "accounts", aid)
+        dm = WebKit2.WebsiteDataManager(base_data_directory=os.path.join(base, "data"),
+                                        base_cache_directory=os.path.join(base, "cache"))
+        try:
+            cm = dm.get_cookie_manager()
+            cm.set_persistent_storage(os.path.join(base, "cookies.sqlite"), WebKit2.CookiePersistentStorage.SQLITE)
+        except Exception:  # noqa: BLE001
+            pass
+        self.context = WebKit2.WebContext.new_with_website_data_manager(dm)
+        self.web = self.new_view(self.on_message)
+        self.window = Gtk.OffscreenWindow()
+        self.window.add(self.web)
+        self.window.show_all()
+        self.ready = self.pending = self.loading = self.needs_login = self.auto_login_shown = False
+        self.loading_since = dt.datetime.min
+        self.p5 = self.p7 = None
+        self.extras = []
+        self.updated = None
+        self.status = T("Chargement…", "Loading…")
+        self.last_diag = ""
+        self.history = History(aid)
+        self.notified = {}
+        self.last_reset5 = None
+        self.last_p5 = 0
+        self.web.connect("load-changed", self.on_load)
+        self.web.load_uri("https://claude.ai/settings/usage")
+
+    def new_view(self, handler):
+        ucm = WebKit2.UserContentManager()
+        ucm.register_script_message_handler("cu")
+        ucm.connect("script-message-received::cu", lambda m, r: handler(r))
+        view = WebKit2.WebView(web_context=self.context, user_content_manager=ucm)
+        view.get_settings().set_user_agent(
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15")
+        return view
+
+    @staticmethod
+    def message_text(res):
+        v = res.get_js_value() if hasattr(res, "get_js_value") else res
+        return v.to_string()
+
+    def on_load(self, web, event):
+        if event == WebKit2.LoadEvent.FINISHED:
+            self.ready = True
+            if self.pending:
+                self.fetch_web()
+
+    def run_js(self, view, js):
+        if hasattr(view, "evaluate_javascript"):
+            view.evaluate_javascript(js, -1, None, None, None, None, None)
+        else:
+            view.run_javascript(js, None, None, None)
+
+    def fetch_web(self):
+        if not self.ready:
+            self.pending = True
+            return
+        self.pending = False
+        self.run_js(self.web, USAGE_JS)
+
+    def on_message(self, res):
+        try:
+            s = self.message_text(res)
+            obj = json.loads(s)
+        except Exception:  # noqa: BLE001
+            return
+        self.loading = False
+        self.last_diag = s
+        self.app.handle(self, int(obj.get("status") or 0), obj.get("body"), obj.get("who"))
+
+    def display(self, index):
+        return self.name or T("Compte %d", "Account %d") % (index + 1)
+
+
+# ------------------------------------------------------------------ Application
+
+class App:
+    def __init__(self):
+        self.cfg = Config()
+        self.accounts = []
+        for e in self.cfg.get("accounts", []) or []:
+            self.accounts.append(Account(self, e[0], e[1] if len(e) > 1 and e[1] else None))
+        if not self.accounts:
+            self.accounts.append(Account(self, "default", None))
+        aid = self.cfg.get("active")
+        self.active = next((a for a in self.accounts if a.id == aid), self.accounts[0])
+        self.code = None
+        self.latest = self.latest_url = None
+        self.status_ind, self.status_text = "", None
+        self.login_win = None
+
+        self.ind = AppIndicator.Indicator.new("claude-usage-bar", "", AppIndicator.IndicatorCategory.APPLICATION_STATUS)
+        self.ind.set_status(AppIndicator.IndicatorStatus.ACTIVE)
+        self.ind.set_title("Claude Usage")
+        self.menu = Gtk.Menu()
+        self.ind.set_menu(self.menu)
+
+        if self.cfg.get("autostart_setup") is None:
+            self.cfg.set("autostart_setup", True)
+            if not os.path.exists(AUTOSTART):
+                self.toggle_autostart()
+
+        self.refresh_all()
+        self.refresh_code()
+        self.check_status()
+        self.check_update()
+        self.render()
+        GLib.timeout_add_seconds(300, self.every5)
+        GLib.timeout_add_seconds(60, self.every1)
+        GLib.timeout_add_seconds(6 * 3600, self.every6h)
+
+    def every5(self):
+        self.refresh_all()
+        self.refresh_code()
+        self.check_status()
+        return True
+
+    def every1(self):
+        self.render()
+        return True
+
+    def every6h(self):
+        self.check_update()
+        return True
+
+    def save_accounts(self):
+        self.cfg.set("accounts", [[a.id, a.name or ""] for a in self.accounts])
+        self.cfg.set("active", self.active.id)
+
+    def display(self, a):
+        return a.display(self.accounts.index(a))
+
+    # ---- lecture ----
+
+    def refresh_all(self, *_):
+        for a in self.accounts:
+            self.refresh(a)
+
+    def refresh(self, a):
+        if a.loading and (dt.datetime.now() - a.loading_since).total_seconds() < 40:
+            return
+        a.loading = True
+        a.loading_since = dt.datetime.now()
+        a.status = T("Actualisation…", "Refreshing…")
+        token = read_token() if len(self.accounts) == 1 else None
+        if not token:
+            a.fetch_web()
+            return
+
+        def fetch():
+            return http_json("https://api.anthropic.com/api/oauth/usage",
+                             {"Authorization": "Bearer " + token, "anthropic-beta": "oauth-2025-04-20"})
+
+        def done(res):
+            if not res or res[0] != 200 or not (period(res[1].get("five_hour")) or period(res[1].get("seven_day"))):
+                a.fetch_web()
+                return False
+            a.loading = False
+            a.last_diag = json.dumps(res[1])
+            self.handle(a, 200, res[1], None)
+            return False
+        in_thread(fetch, done)
+
+    def handle(self, a, code, body, who):
+        if code == 200 and isinstance(body, dict):
+            a.p5, a.p7 = period(body.get("five_hour")), period(body.get("seven_day"))
+            a.extras = []
+            for k, label in (("seven_day_opus", "Opus"), ("seven_day_sonnet", "Sonnet"), ("seven_day_haiku", "Haiku")):
+                p = period(body.get(k))
+                if p:
+                    a.extras.append((label + T(" · semaine", " · week"), p.pct))
+            x = body.get("extra_usage")
+            if isinstance(x, dict) and x.get("is_enabled") and period(x):
+                a.extras.append((T("Usage supplémentaire", "Extra usage"), period(x).pct))
+            if who and a.name != who:
+                a.name = who
+                self.save_accounts()
+            a.updated = dt.datetime.now()
+            a.needs_login = False
+            a.status = None
+            if a.p5 is None and a.p7 is None:
+                a.status = T("Aucune limite pour ce compte (offre gratuite ?)", "No limits for this account (free plan?)")
+            else:
+                a.history.add(a.p5, a.p7)
+                self.notify_usage(a)
+        elif code in (401, 403):
+            a.needs_login = True
+            a.status = T("Non connecté à ton compte Claude", "Not signed in to your Claude account")
+            if not a.auto_login_shown:
+                a.auto_login_shown = True
+                self.open_login(a)
+        elif code == 429:
+            a.status = T("Trop de requêtes, nouvel essai dans 5 min", "Too many requests, retrying in 5 min")
+        elif code == 0:
+            a.status = T("Pas de connexion Internet", "No internet connection")
+        else:
+            a.status = T("Erreur ", "Error ") + str(code)
+        self.render()
+
+    # ---- notifications ----
+
+    def toast(self, title, body):
+        if not self.cfg.get("notifications", True):
+            return
+        try:
+            if Notify:
+                Notify.Notification.new(title, body, "claude-usage-bar").show()
+            else:
+                subprocess.Popen(["notify-send", "-a", "Claude Usage", title, body])
+        except Exception:  # noqa: BLE001
+            pass
+
+    def notify_usage(self, a):
+        prefix = self.display(a) + " — " if len(self.accounts) > 1 else ""
+        if a.p5 and a.p5.reset:
+            if a.last_reset5 and abs((a.p5.reset - a.last_reset5).total_seconds()) > 1800 and a.last_p5 >= 5:
+                self.toast(prefix + T("Session réinitialisée", "Session reset"),
+                           T("Ta limite de 5 h est de nouveau disponible : tu peux reprendre.",
+                             "Your 5-hour limit is available again: you can get back to it."))
+            a.last_reset5, a.last_p5 = a.p5.reset, a.p5.pct or 0
+        for key, p, label in (("5", a.p5, T("Session (5 h)", "Session (5 h)")), ("7", a.p7, T("Semaine", "Week"))):
+            if p is None or p.pct is None:
+                continue
+            level = 95 if p.pct >= 95 else 80 if p.pct >= 80 else 0
+            k = key + "|" + (p.reset.strftime("%Y%m%d%H") if p.reset else "")
+            if level > a.notified.get(k, 0):
+                a.notified[k] = level
+                self.toast("%s%s : %d %%" % (prefix, label, round(p.pct)), T("Réinitialisation : ", "Resets: ") + reset_text(p.reset, True).lower())
+
+    # ---- statut, mises à jour, Claude Code ----
+
+    def check_status(self):
+        def fetch():
+            for url in ("https://status.claude.com/api/v2/status.json", "https://status.anthropic.com/api/v2/status.json"):
+                try:
+                    return http_json(url)[1]["status"]
+                except Exception:  # noqa: BLE001
+                    continue
+            return None
+
+        def done(st):
+            if st:
+                self.status_ind = st.get("indicator", "")
+                self.status_text = (T("Tous les services Claude fonctionnent", "All Claude services operational") if self.status_ind == "none"
+                                    else T("Incident en cours : ", "Ongoing incident: ") + st.get("description", ""))
+                self.render()
+            return False
+        in_thread(fetch, done)
+
+    def check_update(self):
+        def ver(s):
+            return tuple(int(x) for x in (re.findall(r"\d+", s) + ["0", "0", "0"])[:3])
+
+        def fetch():
+            return http_json("https://api.github.com/repos/%s/releases/latest" % REPO)[1]
+
+        def done(j):
+            if j and sum(ver(VERSION)) > 0:
+                tag = j.get("tag_name", "").lstrip("v")
+                if ver(tag) > ver(VERSION):
+                    if self.latest != tag:
+                        self.toast(T("Mise à jour disponible", "Update available"), "Claude Usage %s %s" % (tag, T("est disponible.", "is available.")))
+                    self.latest, self.latest_url = tag, j.get("html_url")
+                    self.render()
+            return False
+        in_thread(fetch, done)
+
+    def refresh_code(self):
+        def done(s):
+            self.code = s
+            self.render()
+            return False
+        in_thread(code_stats_today, done)
+
+    # ---- connexion ----
+
+    def open_login(self, a):
+        if self.login_win:
+            self.login_win.destroy()
+        win = Gtk.Window(title=T("Connexion à Claude", "Sign in to Claude") + (" — " + self.display(a) if len(self.accounts) > 1 else ""))
+        win.set_default_size(480, 720)
+        win.set_position(Gtk.WindowPosition.CENTER)
+        state = {"done": False}
+
+        def on_msg(res):
+            try:
+                obj = json.loads(Account.message_text(res))
+            except Exception:  # noqa: BLE001
+                return
+            if obj.get("kind") == "login" and obj.get("status") == 200 and not state["done"]:
+                state["done"] = True
+                win.destroy()
+                a.ready, a.pending, a.loading = False, True, False
+                a.web.reload()
+                self.refresh(a)
+
+        view = a.new_view(on_msg)
+        win.add(view)
+        view.load_uri("https://claude.ai/login")
+
+        def poll():
+            if state["done"]:
+                return False
+            uri = view.get_uri() or ""
+            if "claude.ai" in uri:
+                a.run_js(view, LOGIN_JS)
+            return True
+        GLib.timeout_add_seconds(2, poll)
+
+        def closed(*_):
+            state["done"] = True
+            self.login_win = None
+        win.connect("destroy", closed)
+        win.show_all()
+        self.login_win = win
+
+    def logout(self, a):
+        try:
+            a.context.get_website_data_manager().clear(WebKit2.WebsiteDataTypes.ALL, 0, None, None, None)
+        except Exception:  # noqa: BLE001
+            pass
+        a.p5 = a.p7 = None
+        a.extras = []
+        a.needs_login = True
+        a.status = T("Déconnecté", "Signed out")
+        a.ready = False
+        a.web.reload()
+        self.render()
+
+    def add_account(self):
+        a = Account(self, uuid.uuid4().hex[:8], None)
+        a.auto_login_shown = True
+        self.accounts.append(a)
+        self.active = a
+        self.save_accounts()
+        self.open_login(a)
+        self.render()
+
+    def remove_active(self):
+        if len(self.accounts) <= 1:
+            return
+        a = self.active
+        self.accounts.remove(a)
+        self.active = self.accounts[0]
+        a.history.delete()
+        a.window.destroy()
+        subprocess.Popen(["rm", "-rf", os.path.join(DATA, "accounts", a.id)])
+        self.save_accounts()
+        self.render()
+
+    def select(self, a):
+        self.active = a
+        self.save_accounts()
+        self.render()
+
+    # ---- autostart ----
+
+    def toggle_autostart(self, *_):
+        if os.path.exists(AUTOSTART):
+            os.remove(AUTOSTART)
+            return
+        os.makedirs(os.path.dirname(AUTOSTART), exist_ok=True)
+        exe = sys.argv[0] if os.path.isabs(sys.argv[0]) else os.path.abspath(sys.argv[0])
+        cmd = "claude-usage-bar" if exe.startswith("/usr/") else "%s %s" % (sys.executable, exe)
+        with open(AUTOSTART, "w") as f:
+            f.write("[Desktop Entry]\nType=Application\nName=Claude Usage\nExec=%s\nIcon=claude-usage-bar\nX-GNOME-Autostart-enabled=true\n" % cmd)
+
+    # ---- affichage ----
+
+    def icon(self, a):
+        badge = "orange" if self.status_ind not in ("", "none") else ("blue" if self.latest else "")
+        key = "%s-%s-%s" % (int(a.p5.pct) if a.p5 and a.p5.pct is not None else "x", int(a.p7.pct) if a.p7 and a.p7.pct is not None else "x", badge)
+        path = os.path.join(CACHE, "icon-%s.png" % key)
+        if not os.path.exists(path):
+            size = 64
+            s = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
+            c = cairo.Context(s)
+            w = size * 0.14
+            for r, p, rgb in ((size / 2 - w / 2 - 1, a.p7, (0.357, 0.553, 0.937)), (size * 0.2, a.p5, (0.851, 0.467, 0.341))):
+                c.set_line_width(w)
+                c.set_source_rgba(1, 1, 1, 0.35)
+                c.arc(size / 2, size / 2, r, 0, 2 * math.pi)
+                c.stroke()
+                if p is not None and p.pct is not None:
+                    f = max(0.04, min(1, p.pct / 100))
+                    c.set_source_rgb(*rgb)
+                    c.set_line_cap(cairo.LINE_CAP_ROUND)
+                    c.arc(size / 2, size / 2, r, -math.pi / 2, -math.pi / 2 + 2 * math.pi * f)
+                    c.stroke()
+            if badge:
+                c.set_source_rgb(*((0.96, 0.65, 0.14) if badge == "orange" else (0.357, 0.553, 0.937)))
+                c.arc(size - 10, 10, 9, 0, 2 * math.pi)
+                c.fill()
+            s.write_to_png(path)
+        return path
+
+    def item(self, label, cb=None, sensitive=True, check=None):
+        if check is not None:
+            it = Gtk.CheckMenuItem(label=label)
+            it.set_active(check)
+        else:
+            it = Gtk.MenuItem(label=label)
+        if cb:
+            it.connect("activate", lambda *_: cb())
+        it.set_sensitive(sensitive and cb is not None)
+        self.menu.append(it)
+        return it
+
+    def sep(self, menu=None):
+        (menu or self.menu).append(Gtk.SeparatorMenuItem())
+
+    def render(self):
+        a = self.active
+        try:
+            self.ind.set_icon_full(self.icon(a), "Claude Usage")
+        except Exception:  # noqa: BLE001
+            self.ind.set_icon(self.icon(a))
+        s5 = "%d%%" % round(a.p5.pct) if a.p5 and a.p5.pct is not None else "–"
+        s7 = "%d%%" % round(a.p7.pct) if a.p7 and a.p7.pct is not None else "–"
+        self.ind.set_label("%s · %s" % (s5, s7) if (a.p5 or a.p7) else ("Claude ⚠" if a.status and not a.loading else ""), "100% · 100%")
+
+        for child in self.menu.get_children():
+            self.menu.remove(child)
+        head = T("Utilisation Claude", "Claude usage") + ("   ·   " + self.display(a) if len(self.accounts) > 1 else "")
+        self.item(head)
+        if self.status_text:
+            self.item(("● " if self.status_ind == "none" else "▲ ") + self.status_text, lambda: webbrowser.open("https://status.claude.com"))
+        if self.latest:
+            self.item(T("⬆ Version %s disponible — installer…", "⬆ Version %s available — install…") % self.latest,
+                      lambda: webbrowser.open(self.latest_url or "https://github.com/%s/releases/latest" % REPO))
+        self.sep()
+        for label, p, long, week in ((T("Session (5 h)", "Session (5 h)"), a.p5, False, False), (T("Semaine", "Week"), a.p7, True, True)):
+            self.item("%s   %s   %s" % (label, bar(p), pct_text(p)))
+            self.item("      " + (reset_text(p.reset, long) if p else T("Pas de donnée", "No data")))
+            f = a.history.forecast(week, p)
+            if f:
+                self.item("      " + f)
+        for label, v in a.extras:
+            self.item("%s   %s   %d %%" % (label, bar(Period(v, None), 8), round(v)))
+
+        if len(self.accounts) > 1:
+            self.sep()
+            self.item(T("Autres comptes", "Other accounts"))
+            for o in self.accounts:
+                if o is not a:
+                    self.item("%s    %s · %s" % (self.display(o), pct_text(o.p5), pct_text(o.p7)), lambda o=o: self.select(o))
+
+        days, hours = a.history.week_days(), a.history.busy_hours()
+        if any(days) or any(hours):
+            self.sep()
+            if any(days):
+                self.item(T("Semaine (7 jours)   ", "Week (7 days)   ") + spark(days))
+            if any(hours):
+                peak = hours.index(max(hours))
+                self.item(T("Heures chargées   ", "Busy hours   ") + spark(hours) + T("   pic %d h", "   peak %dh") % peak)
+
+        if self.code and self.code["messages"]:
+            self.sep()
+            self.item(T("Claude Code aujourd'hui — ", "Claude Code today — ") + fmt_tokens(self.code["tokens"]) + " tokens")
+            for name, n in self.code["projects"]:
+                self.item("      %s — %s" % (name, fmt_tokens(n)))
+
+        self.sep()
+        st = a.status or (T("Mis à jour à ", "Updated at ") + hhmm(a.updated) if a.updated else "")
+        self.item(st)
+        if a.needs_login:
+            self.item(T("Se connecter à Claude…", "Sign in to Claude…"), lambda: self.open_login(a))
+        self.item(T("Nouvelle conversation", "New chat"), lambda: webbrowser.open("https://claude.ai/new"))
+        self.item(T("Actualiser", "Refresh"), lambda: (self.refresh_all(), self.refresh_code(), self.check_status()))
+        self.item(T("Ouvrir les réglages d'utilisation", "Open usage settings"), lambda: webbrowser.open("https://claude.ai/settings/usage"))
+        self.item(T("Copier le diagnostic", "Copy diagnostics"), self.copy_diag)
+        self.sep()
+
+        acc = Gtk.MenuItem(label=T("Comptes", "Accounts"))
+        sub = Gtk.Menu()
+        for o in self.accounts:
+            it = Gtk.CheckMenuItem(label=self.display(o))
+            it.set_active(o is a)
+            it.connect("activate", lambda _w, o=o: self.select(o))
+            sub.append(it)
+        self.sep(sub)
+        for label, cb in ((T("Ajouter un compte…", "Add an account…"), self.add_account),
+                          (T("Se déconnecter de ", "Sign out of ") + self.display(a), lambda: self.logout(a))):
+            it = Gtk.MenuItem(label=label)
+            it.connect("activate", lambda _w, cb=cb: cb())
+            sub.append(it)
+        if len(self.accounts) > 1:
+            it = Gtk.MenuItem(label=T("Retirer ", "Remove ") + self.display(a))
+            it.connect("activate", lambda *_: self.remove_active())
+            sub.append(it)
+        acc.set_submenu(sub)
+        self.menu.append(acc)
+
+        opt = Gtk.MenuItem(label=T("Options", "Options"))
+        osub = Gtk.Menu()
+        for label, state, cb in ((T("Lancer au démarrage", "Start at login"), os.path.exists(AUTOSTART), self.toggle_autostart),
+                                 (T("Notifications", "Notifications"), self.cfg.get("notifications", True),
+                                  lambda: self.cfg.set("notifications", not self.cfg.get("notifications", True)))):
+            it = Gtk.CheckMenuItem(label=label)
+            it.set_active(state)
+            it.connect("toggled", lambda _w, cb=cb: cb())
+            osub.append(it)
+        opt.set_submenu(osub)
+        self.menu.append(opt)
+        self.sep()
+        self.item(T("Quitter Claude Usage", "Quit Claude Usage"), Gtk.main_quit)
+        self.menu.show_all()
+
+    def copy_diag(self):
+        from gi.repository import Gdk
+        cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        cb.set_text("Claude Usage %s\n%s" % (VERSION, self.active.last_diag), -1)
+        cb.store()
+
+
+def main():
+    App()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

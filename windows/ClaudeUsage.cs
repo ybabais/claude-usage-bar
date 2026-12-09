@@ -283,10 +283,10 @@ namespace ClaudeUsage
         public int Messages;
         public List<KeyValuePair<string, long>> Projects = new List<KeyValuePair<string, long>>();
 
-        static readonly Regex RxTs = new Regex("\"timestamp\":\"([^\"]+)\"");
-        static readonly Regex RxCwd = new Regex("\"cwd\":\"((?:[^\"\\\\]|\\\\.)*)\"");
-        static readonly Regex RxMsgId = new Regex("\"message\":\\{[^{}]*?\"id\":\"([^\"]+)\"");
-        static readonly Regex RxReq = new Regex("\"requestId\":\"([^\"]+)\"");
+        static readonly Regex RxTs = new Regex("\"timestamp\"\\s*:\\s*\"([^\"]+)\"");
+        static readonly Regex RxCwd = new Regex("\"cwd\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+        static readonly Regex RxMsgId = new Regex("\"message\"\\s*:\\s*\\{[^{}]*?\"id\"\\s*:\\s*\"([^\"]+)\"");
+        static readonly Regex RxReq = new Regex("\"requestId\"\\s*:\\s*\"([^\"]+)\"");
         static readonly string[] Fields = { "input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens" };
 
         public static string ProjectsDir()
@@ -330,7 +330,7 @@ namespace ClaudeUsage
                             long total = 0;
                             foreach (var f in Fields)
                             {
-                                var m = Regex.Match(line, "\"" + f + "\":(\\d+)");
+                                var m = Regex.Match(line, "\"" + f + "\"\\s*:\\s*(\\d+)");
                                 if (m.Success) total += long.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
                             }
                             if (total == 0) continue;
