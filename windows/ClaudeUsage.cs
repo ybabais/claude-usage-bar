@@ -606,7 +606,7 @@ namespace ClaudeUsage
             tickTimer.Interval = 60 * 1000;
             tickTimer.Tick += (s, e) => UpdateUI();
             tickTimer.Start();
-            slowTimer.Interval = 6 * 60 * 60 * 1000;
+            slowTimer.Interval = 60 * 60 * 1000;   // nouvelle version : vérification toutes les heures
             slowTimer.Tick += (s, e) => CheckUpdate();
             slowTimer.Start();
 
@@ -945,9 +945,9 @@ namespace ClaudeUsage
             return long.TryParse(Settings.Get("DndUntil") ?? "0", out ticks) ? new DateTime(ticks) : DateTime.MinValue;
         }
 
-        void Toast(string title, string text)
+        void Toast(string title, string text, bool force = false)
         {
-            if (DateTime.Now < DndUntil()) return;
+            if (!force && DateTime.Now < DndUntil()) return;
             try { tray.ShowBalloonTip(6000, title, text, ToolTipIcon.None); } catch { }
         }
 
@@ -976,8 +976,15 @@ namespace ClaudeUsage
             }
         }
 
-        async void CheckUpdate()
+        bool checking;
+
+        static void Message(string text) { MessageBox.Show(text, "Claude Usage", MessageBoxButtons.OK, MessageBoxIcon.Information); }
+
+        // manual = true : bouton « Rechercher les mises à jour » ; installe tout de suite si une version plus récente existe.
+        public async void CheckUpdate(bool manual = false)
         {
+            if (manual && (checking || updating)) return;
+            if (manual) checking = true;
             try
             {
                 using (var c = Http())
@@ -986,7 +993,15 @@ namespace ClaudeUsage
                     var j = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(body);
                     string tag = ((j["tag_name"] as string) ?? "").TrimStart('v');
                     Version latest, current;
-                    if (Version.TryParse(tag, out latest) && Version.TryParse(AppVersion, out current) && current.Major + current.Minor + current.Build > 0 && latest > current)
+                    bool newer = Version.TryParse(tag, out latest) && Version.TryParse(AppVersion, out current) && latest > current
+                                 && (manual || current.Major + current.Minor + current.Build > 0);
+                    if (manual && !newer)
+                    {
+                        checking = false;
+                        Message(string.Format(L.T("Tu as déjà la dernière version ({0}).", "You already have the latest version ({0})."), AppVersion));
+                        return;
+                    }
+                    if (newer)
                     {
                         bool first = LatestVersion != tag;
                         LatestVersion = tag;
@@ -1002,24 +1017,39 @@ namespace ClaudeUsage
                                 if (name == "ClaudeUsage-Setup.exe") setupUrl = url;
                                 if (name == "SHA256SUMS.txt") sumsUrl = url;
                             }
-                        if (Settings.Flag("AutoUpdate", true) && setupUrl != null && sumsUrl != null && !updating)
-                            InstallUpdate(tag, setupUrl, sumsUrl);
+                        if ((manual || Settings.Flag("AutoUpdate", true)) && setupUrl != null && sumsUrl != null && !updating)
+                        {
+                            if (manual)
+                                Toast(L.T("Mise à jour vers ", "Updating to ") + tag,
+                                      L.T("Téléchargement en cours, Claude Usage redémarre ensuite.", "Downloading, then Claude Usage restarts."), true);
+                            InstallUpdate(tag, setupUrl, sumsUrl, manual);
+                        }
+                        else if (manual)
+                            OpenReleasePage();
                         else if (first)
                             Toast(L.T("Mise à jour disponible", "Update available"), "Claude Usage " + tag + L.T(" est disponible.", " is available."));
                         UpdateUI();
                     }
                 }
             }
-            catch { }
+            catch
+            {
+                if (manual) Message(L.T("Impossible de vérifier les mises à jour. Vérifie ta connexion Internet et réessaie.",
+                                        "Couldn't check for updates. Check your internet connection and try again."));
+            }
+            checking = false;
         }
 
-        public void OpenUpdate() { Open(LatestUrl ?? "https://github.com/" + Repo + "/releases/latest"); }
+        // Le bouton « ⬆ Mettre à jour » installe directement (téléchargement vérifié), sans attendre la vérification automatique.
+        public void OpenUpdate() { CheckUpdate(true); }
+
+        void OpenReleasePage() { Open(LatestUrl ?? "https://github.com/" + Repo + "/releases/latest"); }
 
         bool updating;
 
         // Mise à jour automatique : télécharge l'installateur, vérifie son empreinte SHA-256 publiée avec la release,
         // le lance en mode silencieux (il ferme l'app, la remplace et la relance), puis quitte.
-        async void InstallUpdate(string tag, string setupUrl, string sumsUrl)
+        async void InstallUpdate(string tag, string setupUrl, string sumsUrl, bool manual = false)
         {
             updating = true;
             try
@@ -1052,7 +1082,14 @@ namespace ClaudeUsage
             catch
             {
                 updating = false;
-                Toast(L.T("Mise à jour disponible", "Update available"), "Claude Usage " + tag + L.T(" est disponible.", " is available."));
+                if (manual)
+                {
+                    Message(string.Format(L.T("La mise à jour {0} n'a pas pu être installée (téléchargement ou vérification échoués). La page de téléchargement va s'ouvrir.",
+                                              "Update {0} couldn't be installed (download or verification failed). The download page will open."), tag));
+                    OpenReleasePage();
+                }
+                else
+                    Toast(L.T("Mise à jour disponible", "Update available"), "Claude Usage " + tag + L.T(" est disponible.", " is available."));
             }
         }
 
@@ -1156,6 +1193,7 @@ namespace ClaudeUsage
             ctx.Items.Add(Item(L.T("Copier mon usage (image)", "Copy my usage (image)"), CopyUsage));
             ctx.Items.Add(Item(L.T("Nouvelle conversation", "New chat"), NewChat));
             ctx.Items.Add(Item(L.T("Actualiser", "Refresh"), () => { RefreshAll(); RefreshCode(); CheckStatus(); }));
+            ctx.Items.Add(Item(L.T("Rechercher les mises à jour…", "Check for updates…") + "   v" + AppVersion, () => CheckUpdate(true)));
             ctx.Items.Add(Item(L.T("Ouvrir les réglages d'utilisation", "Open usage settings"), OpenUsagePage));
             ctx.Items.Add(Item(L.T("Copier le diagnostic", "Copy diagnostics"), () =>
             {
@@ -1850,6 +1888,7 @@ namespace ClaudeUsage
                     new { T = L.T("Statistiques…", "Statistics…"), H = "", A = (Action)(() => { Hide(); app.ShowStats(); }) },
                     new { T = L.T("Nouvelle conversation", "New chat"), H = "Ctrl+Alt+" + L.T("Maj", "Shift") + "+C", A = (Action)(() => { Hide(); app.NewChat(); }) },
                     new { T = L.T("Actualiser", "Refresh"), H = "F5", A = (Action)(() => app.RefreshAll()) },
+                    new { T = L.T("Rechercher les mises à jour", "Check for updates"), H = "v" + TrayApp.AppVersion, A = (Action)(() => { Hide(); app.CheckUpdate(true); }) },
                     new { T = L.T("Ouvrir les réglages d'utilisation", "Open usage settings"), H = "↗", A = (Action)(() => { Hide(); app.OpenUsagePage(); }) } })
                 {
                     var r = new Rectangle(pad - S(6), y, w + S(12), S(30));

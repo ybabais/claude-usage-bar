@@ -936,7 +936,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
         updateAnimation()
         if flag("widget", false) { setWidget(true) }
         if !flag("onboarded", false) { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.showOnboarding() } }
-        timers.append(Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in self?.checkUpdate() })
+        timers.append(Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in self?.checkUpdate() })
     }
 
     func flag(_ k: String, _ def: Bool) -> Bool { defaults.object(forKey: k) == nil ? def : defaults.bool(forKey: k) }
@@ -1100,8 +1100,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
 
     // MARK: Notifications
 
-    func toast(_ title: String, _ body: String) {
-        guard flag("notifications", true), Date().timeIntervalSince1970 >= defaults.double(forKey: "dndUntil") else { return }
+    func toast(_ title: String, _ body: String, force: Bool = false) {
+        guard force || (flag("notifications", true) && Date().timeIntervalSince1970 >= defaults.double(forKey: "dndUntil")) else { return }
         let c = UNMutableNotificationContent()
         c.title = title
         c.body = body
@@ -1191,27 +1191,60 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
         tryURL(["https://status.claude.com/api/v2/status.json", "https://status.anthropic.com/api/v2/status.json"])
     }
 
-    func checkUpdate() {
+    var checking = false
+
+    func message(_ text: String) {
+        let al = NSAlert()
+        al.messageText = "Claude Usage"
+        al.informativeText = text
+        NSApp.activate(ignoringOtherApps: true)
+        al.runModal()
+    }
+
+    /// Bouton « Rechercher les mises à jour » : installe tout de suite si une version plus récente existe.
+    @objc func checkUpdateNow() { checkUpdate(manual: true) }
+
+    func checkUpdate(manual: Bool = false) {
+        if manual { if checking || updating { return }; checking = true }
         var req = URLRequest(url: URL(string: "https://api.github.com/repos/\(repo)/releases/latest")!)
         req.setValue("ClaudeUsageBar/\(appVersion)", forHTTPHeaderField: "User-Agent")
         URLSession.shared.dataTask(with: req) { data, _, _ in
             guard let d = data, let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
-                  let tag = (j["tag_name"] as? String)?.trimmingCharacters(in: CharacterSet(charactersIn: "v")) else { return }
+                  let tag = (j["tag_name"] as? String)?.trimmingCharacters(in: CharacterSet(charactersIn: "v")) else {
+                if manual {
+                    DispatchQueue.main.async {
+                        self.checking = false
+                        self.message(T("Impossible de vérifier les mises à jour. Vérifie ta connexion Internet et réessaie.",
+                                       "Couldn't check for updates. Check your internet connection and try again."))
+                    }
+                }
+                return
+            }
             func parts(_ s: String) -> [Int] { s.split(separator: ".").map { Int($0) ?? 0 } + [0, 0, 0] }
             let a = parts(tag), b = parts(appVersion)
-            let newer = (a[0], a[1], a[2]) > (b[0], b[1], b[2]) && b.prefix(3).reduce(0, +) > 0
+            let newer = (a[0], a[1], a[2]) > (b[0], b[1], b[2]) && (manual || b.prefix(3).reduce(0, +) > 0)
             var dmg: String?, sums: String?
             for asset in (j["assets"] as? [[String: Any]]) ?? [] {
                 if asset["name"] as? String == "ClaudeUsage-macOS.dmg" { dmg = asset["browser_download_url"] as? String }
                 if asset["name"] as? String == "SHA256SUMS.txt" { sums = asset["browser_download_url"] as? String }
             }
             DispatchQueue.main.async {
-                guard newer else { return }
+                self.checking = false
+                guard newer else {
+                    if manual { self.message(String(format: T("Tu as déjà la dernière version (%@).", "You already have the latest version (%@)."), appVersion)) }
+                    return
+                }
                 let first = self.latestVersion != tag
                 self.latestVersion = tag
                 self.latestURL = j["html_url"] as? String
-                if self.flag("autoUpdate", true), let d = dmg, let s = sums, !self.updating {
-                    self.installUpdate(tag: tag, dmg: d, sums: s)
+                if manual || self.flag("autoUpdate", true), let d = dmg, let s = sums, !self.updating {
+                    if manual {
+                        self.toast(T("Mise à jour vers ", "Updating to ") + tag,
+                                   T("Téléchargement en cours, Claude Usage redémarre ensuite.", "Downloading, then Claude Usage restarts."), force: true)
+                    }
+                    self.installUpdate(tag: tag, dmg: d, sums: s, manual: manual)
+                } else if manual {
+                    self.openReleasePage()
                 } else if first {
                     self.toast(T("Mise à jour disponible", "Update available"), "Claude Usage \(tag)" + T(" est disponible.", " is available."))
                 }
@@ -1224,14 +1257,23 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
 
     /// Mise à jour automatique : télécharge le .dmg, vérifie son empreinte SHA-256 publiée avec la release,
     /// remplace l'app (un petit script attend qu'elle se ferme), puis la relance.
-    func installUpdate(tag: String, dmg: String, sums: String) {
+    func installUpdate(tag: String, dmg: String, sums: String, manual: Bool = false) {
         let bundle = Bundle.main.bundlePath
         guard FileManager.default.isWritableFile(atPath: (bundle as NSString).deletingLastPathComponent),
-              let dmgURL = URL(string: dmg), let sumsURL = URL(string: sums) else { return }
+              let dmgURL = URL(string: dmg), let sumsURL = URL(string: sums) else {
+            if manual { openReleasePage() }
+            return
+        }
         updating = true
         func fail() {
             DispatchQueue.main.async {
                 self.updating = false
+                if manual {
+                    self.message(String(format: T("La mise à jour %@ n'a pas pu être installée (téléchargement ou vérification échoués). La page de téléchargement va s'ouvrir.",
+                                                  "Update %@ couldn't be installed (download or verification failed). The download page will open."), tag))
+                    self.openReleasePage()
+                    return
+                }
                 self.toast(T("Mise à jour disponible", "Update available"), "Claude Usage \(tag)" + T(" est disponible.", " is available."))
             }
         }
@@ -1532,6 +1574,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
         menu.addItem(action(T("Copier mon usage (image)", "Copy my usage (image)"), #selector(copyUsage)))
         menu.addItem(action(T("Nouvelle conversation", "New chat"), #selector(newChat), flag("hotkey", true) ? "c" : "", mods: [.control, .option, .command]))
         menu.addItem(action(T("Actualiser", "Refresh"), #selector(refreshEverything), "r"))
+        menu.addItem(action(T("Rechercher les mises à jour…", "Check for updates…") + "   v" + appVersion, #selector(checkUpdateNow)))
         menu.addItem(action(T("Ouvrir les réglages d'utilisation…", "Open usage settings…"), #selector(openUsage)))
         menu.addItem(action(T("Copier le diagnostic", "Copy diagnostics"), #selector(copyDiag)))
         menu.addItem(.separator())
@@ -1600,7 +1643,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
     @objc func newChat() { NSWorkspace.shared.open(URL(string: "https://claude.ai/new")!) }
     @objc func openUsage() { NSWorkspace.shared.open(URL(string: "https://claude.ai/settings/usage")!) }
     @objc func openStatus() { NSWorkspace.shared.open(URL(string: "https://status.claude.com")!) }
-    @objc func openUpdate() { NSWorkspace.shared.open(URL(string: latestURL ?? "https://github.com/\(repo)/releases/latest")!) }
+    // Le bouton « ⬆ Version disponible » installe directement (téléchargement vérifié).
+    @objc func openUpdate() { checkUpdate(manual: true) }
+    func openReleasePage() { NSWorkspace.shared.open(URL(string: latestURL ?? "https://github.com/\(repo)/releases/latest")!) }
     @objc func toggleAutoUpdate() { defaults.set(!flag("autoUpdate", true), forKey: "autoUpdate") }
     @objc func toggleNotifications() { defaults.set(!flag("notifications", true), forKey: "notifications") }
 

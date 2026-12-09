@@ -757,7 +757,7 @@ class App:
             GLib.timeout_add_seconds(2, lambda: (self.show_onboarding(), False)[1])
         GLib.timeout_add_seconds(300, self.every5)
         GLib.timeout_add_seconds(60, self.every1)
-        GLib.timeout_add_seconds(6 * 3600, self.every6h)
+        GLib.timeout_add_seconds(3600, self.every_hour)
 
     def every5(self):
         self.refresh_all()
@@ -769,7 +769,7 @@ class App:
         self.render()
         return True
 
-    def every6h(self):
+    def every_hour(self):
         self.check_update()
         return True
 
@@ -849,8 +849,8 @@ class App:
 
     # ---- notifications ----
 
-    def toast(self, title, body):
-        if not self.cfg.get("notifications", True) or time.time() < self.cfg.get("dnd_until", 0):
+    def toast(self, title, body, force=False):
+        if not force and (not self.cfg.get("notifications", True) or time.time() < self.cfg.get("dnd_until", 0)):
             return
         try:
             if Notify:
@@ -932,7 +932,9 @@ class App:
             return False
         in_thread(fetch, done)
 
-    def check_update(self):
+    def check_update(self, manual=False):
+        """Vérifie la dernière version publiée. manual=True (bouton « Rechercher les mises à jour ») :
+        installe tout de suite si une version plus récente existe, sinon le dit dans une fenêtre."""
         def ver(s):
             return tuple(int(x) for x in (re.findall(r"\d+", s) + ["0", "0", "0"])[:3])
 
@@ -940,25 +942,53 @@ class App:
             return http_json("https://api.github.com/repos/%s/releases/latest" % REPO)[1]
 
         def done(j):
-            if j and sum(ver(VERSION)) > 0:
+            self.checking = False
+            if manual and not j:
+                self.message(T("Impossible de vérifier les mises à jour. Vérifie ta connexion Internet et réessaie.",
+                               "Couldn't check for updates. Check your internet connection and try again."))
+                return False
+            if j and (manual or sum(ver(VERSION)) > 0):
                 tag = j.get("tag_name", "").lstrip("v")
+                if manual and ver(tag) <= ver(VERSION):
+                    self.message(T("Tu as déjà la dernière version (%s).", "You already have the latest version (%s).") % VERSION)
+                    return False
                 if ver(tag) > ver(VERSION):
                     first = self.latest != tag
                     self.latest, self.latest_url = tag, j.get("html_url")
                     assets = {a.get("name"): a.get("browser_download_url") for a in j.get("assets", [])}
                     self.update_assets = (assets.get("claude-usage-bar_all.deb"), assets.get("SHA256SUMS.txt"))
-                    if self.cfg.get("auto_update", True) and all(self.update_assets) and not self.updating:
-                        self.install_update(tag)
+                    if manual and self.pending_deb:
+                        self.install_deb()
+                    elif (manual or self.cfg.get("auto_update", True)) and all(self.update_assets) and not self.updating:
+                        if manual:
+                            self.toast(T("Mise à jour vers ", "Updating to ") + tag,
+                                       T("Téléchargement en cours, Claude Usage redémarre ensuite.", "Downloading, then Claude Usage restarts."), force=True)
+                        self.install_update(tag, manual)
+                    elif manual:
+                        webbrowser.open(self.latest_url or "https://github.com/%s/releases/latest" % REPO)
                     elif first:
                         self.toast(T("Mise à jour disponible", "Update available"), "Claude Usage %s %s" % (tag, T("est disponible.", "is available.")))
                     self.render()
             return False
+        if manual:
+            if self.checking:
+                return
+            self.checking = True
         in_thread(fetch, done)
 
+    checking = False
     updating = False
+
+    def message(self, text):
+        d = Gtk.MessageDialog(message_type=Gtk.MessageType.INFO, buttons=Gtk.ButtonsType.OK, text="Claude Usage")
+        d.format_secondary_text(text)
+        d.set_position(Gtk.WindowPosition.CENTER)
+        d.set_keep_above(True)
+        d.run()
+        d.destroy()
     update_assets = (None, None)
 
-    def install_update(self, tag):
+    def install_update(self, tag, manual=False):
         """Télécharge le .deb, vérifie son empreinte SHA-256, puis :
         - installation dans le dossier de l'utilisateur : remplace le script et redémarre, sans rien demander ;
         - paquet .deb du système : demande le mot de passe (pkexec) pour l'installer, puis redémarre."""
@@ -987,7 +1017,12 @@ class App:
         def done(res):
             self.updating = False
             if not res or res[1] is None:
-                self.toast(T("Mise à jour disponible", "Update available"), "Claude Usage %s %s" % (tag, T("est disponible.", "is available.")))
+                if manual:
+                    self.message(T("La mise à jour %s n'a pas pu être installée (téléchargement ou vérification échoués). La page de téléchargement va s'ouvrir.",
+                                   "Update %s couldn't be installed (download or verification failed). The download page will open.") % tag)
+                    webbrowser.open(self.latest_url or "https://github.com/%s/releases/latest" % REPO)
+                else:
+                    self.toast(T("Mise à jour disponible", "Update available"), "Claude Usage %s %s" % (tag, T("est disponible.", "is available.")))
                 return False
             if res[0] == "script":
                 try:
@@ -999,6 +1034,9 @@ class App:
                 os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
             else:
                 self.pending_deb = res[1]
+                if manual:
+                    self.install_deb()
+                    return False
                 self.toast(T("Mise à jour %s prête", "Update %s ready") % tag,
                            T("Clique sur « Installer la mise à jour » dans le menu.", "Click “Install update” in the menu."))
                 self.render()
@@ -1243,6 +1281,7 @@ class App:
         self.item(T("Copier mon usage (image)", "Copy my usage (image)"), self.copy_usage)
         self.item(T("Nouvelle conversation", "New chat"), lambda: webbrowser.open("https://claude.ai/new"))
         self.item(T("Actualiser", "Refresh"), lambda: (self.refresh_all(), self.refresh_code(), self.check_status()))
+        self.item(T("Rechercher les mises à jour…", "Check for updates…") + "   v" + VERSION, lambda: self.check_update(manual=True))
         self.item(T("Ouvrir les réglages d'utilisation", "Open usage settings"), lambda: webbrowser.open("https://claude.ai/settings/usage"))
         self.item(T("Copier le diagnostic", "Copy diagnostics"), self.copy_diag)
         self.sep()
