@@ -14,7 +14,7 @@
 - **Limites par modèle** (Opus, Sonnet) quand ton abonnement en a.
 - **Plusieurs comptes** (perso et pro) côte à côte.
 - **État de Claude** : un point t'indique quand Claude a un incident.
-- **Vérification des mises à jour** sur GitHub, **raccourci global** pour une nouvelle conversation (⌃⌥⌘C sur Mac, Ctrl+Alt+Maj+C sur Windows).
+- **Mises à jour automatiques** depuis GitHub (empreinte vérifiée), **raccourci global** pour une nouvelle conversation (⌃⌥⌘C sur Mac, Ctrl+Alt+Maj+C sur Windows).
 - Français et anglais, thème clair et sombre, lancement au démarrage. Pas de fenêtre, ni d'icône dans le Dock ou la barre des tâches.
 
 > **Projet non officiel.** Sans lien avec Anthropic. Il lit les mêmes chiffres que [claude.ai/settings/usage](https://claude.ai/settings/usage) via des adresses non documentées publiquement : il peut cesser de fonctionner si elles changent.

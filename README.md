@@ -14,7 +14,7 @@
 - **Per‑model limits** (Opus, Sonnet) when your plan has them.
 - **Multiple accounts** (personal and work) side by side.
 - **Claude status**: a dot tells you when Claude has an incident.
-- **Update check** against GitHub Releases, **global shortcut** for a new chat (⌃⌥⌘C on macOS, Ctrl+Alt+Shift+C on Windows).
+- **Automatic updates** from GitHub Releases (checksum‑verified), **global shortcut** for a new chat (⌃⌥⌘C on macOS, Ctrl+Alt+Shift+C on Windows).
 - English and French, light and dark mode, launches at login. No window, no Dock or taskbar entry.
 
 > **Unofficial project.** Not affiliated with or endorsed by Anthropic. It reads the same numbers as [claude.ai/settings/usage](https://claude.ai/settings/usage) through endpoints that are not publicly documented, so it may stop working if they change.
