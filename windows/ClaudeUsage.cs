@@ -30,11 +30,46 @@ namespace ClaudeUsage
 {
     // ---------------------------------------------------------------- Textes FR / EN
 
+    // Langue : français, anglais, ou traduction de l'anglais lue dans i18n\<langue>.json (espagnol, allemand, portugais).
     static class L
     {
-        public static readonly bool Fr = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "fr";
-        public static readonly CultureInfo Culture = Fr ? new CultureInfo("fr-FR") : new CultureInfo("en-US");
-        public static string T(string fr, string en) { return Fr ? fr : en; }
+        public static readonly string Lang = Detect();
+        public static readonly bool Fr = Lang == "fr";
+        public static readonly CultureInfo Culture = new CultureInfo(Lang == "fr" ? "fr-FR" : Lang == "es" ? "es-ES" : Lang == "de" ? "de-DE" : Lang == "pt" ? "pt-PT" : "en-US");
+        static readonly Dictionary<string, string> tr = Load();
+
+        static string Detect()
+        {
+            string l = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName;
+            return new[] { "fr", "en", "es", "de", "pt" }.Contains(l) ? l : "en";
+        }
+
+        static Dictionary<string, string> Load()
+        {
+            if (Lang == "fr" || Lang == "en") return null;
+            try
+            {
+                string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "i18n", Lang + ".json");
+                return File.Exists(path) ? new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(File.ReadAllText(path)) : null;
+            }
+            catch { return null; }
+        }
+
+        public static string T(string fr, string en)
+        {
+            if (Fr) return fr;
+            string v;
+            return tr != null && tr.TryGetValue(en, out v) ? v : en;
+        }
+
+        public static string Duration(double minutes)
+        {
+            int m = (int)Math.Max(0, minutes), h = m / 60;
+            if (h >= 48) return (h / 24) + " " + T("jours", "days");
+            return h > 0 ? h + " h " + (m % 60).ToString("00") : m + " min";
+        }
+
+        public static string Hm(DateTime d) { return d.ToString(Lang == "en" ? "h:mm tt" : "HH:mm", Culture); }
     }
 
     class Period { public double? Pct; public DateTime? Reset; }
@@ -47,12 +82,33 @@ namespace ClaudeUsage
         [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint modifiers, uint vk);
         [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
         [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+        [DllImport("user32.dll")] public static extern bool ReleaseCapture();
+        [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
     }
 
     static class Theme
     {
-        public static readonly Color Session = Color.FromArgb(217, 119, 87);
-        public static readonly Color Week = Color.FromArgb(91, 141, 239);
+        public static Color Session = Color.FromArgb(217, 119, 87);
+        public static Color Week = Color.FromArgb(91, 141, 239);
+        public static string Current = "claude";
+
+        // Thèmes de couleurs : id, nom FR, nom EN, couleur session, couleur semaine
+        public static readonly string[][] Themes =
+        {
+            new[] { "claude", "Claude", "Claude", "D97757", "5B8DEF" },
+            new[] { "ocean", "Océan", "Ocean", "1D9E75", "378ADD" },
+            new[] { "forest", "Forêt", "Forest", "639922", "BA7517" },
+            new[] { "violet", "Violet", "Violet", "7F77DD", "D4537E" },
+            new[] { "mono", "Monochrome", "Monochrome", "B0B0B0", "707070" },
+        };
+
+        public static void Apply(string id)
+        {
+            var th = Themes.FirstOrDefault(x => x[0] == id) ?? Themes[0];
+            Current = th[0];
+            Session = ColorTranslator.FromHtml("#" + th[3]);
+            Week = ColorTranslator.FromHtml("#" + th[4]);
+        }
         public static readonly Color Model = Color.FromArgb(156, 120, 230);
         public static readonly Color Hot = Color.FromArgb(255, 90, 80);
         public static readonly Color Warn = Color.FromArgb(245, 166, 35);
@@ -131,22 +187,24 @@ namespace ClaudeUsage
     // Fenêtre invisible qui reçoit le raccourci clavier global.
     class HotKeyWindow : NativeWindow, IDisposable
     {
-        public event Action Pressed;
-        bool registered;
+        public event Action<int> Pressed;
+        readonly HashSet<int> ids = new HashSet<int>();
         public HotKeyWindow() { CreateHandle(new CreateParams()); }
-        public bool Register()
+        // Ctrl + Alt + Maj + touche
+        public bool Register(int id, Keys key)
         {
-            // Ctrl + Alt + Maj + C
-            registered = Native.RegisterHotKey(Handle, 1, 0x0002 | 0x0001 | 0x0004 | 0x4000, (uint)Keys.C);
-            return registered;
+            Unregister(id);
+            bool ok = Native.RegisterHotKey(Handle, id, 0x0002 | 0x0001 | 0x0004 | 0x4000, (uint)key);
+            if (ok) ids.Add(id);
+            return ok;
         }
-        public void Unregister() { if (registered) Native.UnregisterHotKey(Handle, 1); registered = false; }
+        public void Unregister(int id) { if (ids.Remove(id)) Native.UnregisterHotKey(Handle, id); }
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == 0x0312 && Pressed != null) Pressed();
+            if (m.Msg == 0x0312 && Pressed != null) Pressed(m.WParam.ToInt32());
             base.WndProc(ref m);
         }
-        public void Dispose() { Unregister(); DestroyHandle(); }
+        public void Dispose() { foreach (var id in ids.ToList()) Unregister(id); DestroyHandle(); }
     }
 
     // ---------------------------------------------------------------- Historique et prévisions
@@ -212,7 +270,7 @@ namespace ClaudeUsage
                 R7 = p7 == null ? null : p7.Reset
             };
             Samples.Add(s);
-            DateTime cutoff = DateTime.Now.AddDays(-8);
+            DateTime cutoff = DateTime.Now.AddDays(-35);
             Samples.RemoveAll(x => x.Time < cutoff);
             try
             {
@@ -267,6 +325,33 @@ namespace ClaudeUsage
         }
 
         // Utilisation hebdomadaire sur 7 jours (pour la courbe).
+        public List<Sample> Since(int days)
+        {
+            DateTime cutoff = DateTime.Now.AddDays(-days);
+            return Samples.Where(s => s.Time >= cutoff).ToList();
+        }
+
+        // Les 7 jours avant aujourd'hui : utilisation hebdo maximale et jour le plus chargé.
+        public bool LastWeek(out double peak7, out DateTime? busiest)
+        {
+            peak7 = -1; busiest = null;
+            DateTime end = DateTime.Today, start = end.AddDays(-7);
+            var pts = Samples.Where(s => s.Time >= start && s.Time < end).ToList();
+            if (pts.Count < 2) return false;
+            foreach (var s in pts) if (s.P7.HasValue && s.P7.Value > peak7) peak7 = s.P7.Value;
+            var perDay = new Dictionary<DateTime, double>();
+            for (int i = 1; i < pts.Count; i++)
+            {
+                var a = pts[i - 1]; var b = pts[i];
+                if (!a.P5.HasValue || !b.P5.HasValue || !SameWindow(a.R5, b.R5) || b.P5.Value <= a.P5.Value) continue;
+                double cur;
+                perDay.TryGetValue(b.Time.Date, out cur);
+                perDay[b.Time.Date] = cur + b.P5.Value - a.P5.Value;
+            }
+            if (perDay.Count > 0) busiest = perDay.OrderByDescending(kv => kv.Value).First().Key;
+            return true;
+        }
+
         public List<KeyValuePair<DateTime, double>> WeekCurve()
         {
             DateTime cutoff = DateTime.Now.AddDays(-7);
@@ -282,6 +367,9 @@ namespace ClaudeUsage
         public long Tokens;
         public int Messages;
         public List<KeyValuePair<string, long>> Projects = new List<KeyValuePair<string, long>>();
+        public List<KeyValuePair<string, long>> Projects7d = new List<KeyValuePair<string, long>>();
+        public readonly Dictionary<DateTime, long> PerDay = new Dictionary<DateTime, long>();
+        public long Tokens7d;
 
         static readonly Regex RxTs = new Regex("\"timestamp\"\\s*:\\s*\"([^\"]+)\"");
         static readonly Regex RxCwd = new Regex("\"cwd\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
@@ -296,19 +384,23 @@ namespace ClaudeUsage
             return Path.Combine(root, "projects");
         }
 
-        public static CodeStats Today()
+        public static CodeStats Today() { return Collect(1); }
+
+        // Tokens Claude Code des `days` derniers jours, par jour et par projet.
+        public static CodeStats Collect(int days)
         {
             string dir = ProjectsDir();
             if (!Directory.Exists(dir)) return null;
             var stats = new CodeStats();
             var seen = new HashSet<string>();
-            var perProject = new Dictionary<string, long>();
-            DateTime today = DateTime.Today;
+            var perToday = new Dictionary<string, long>();
+            var perWeek = new Dictionary<string, long>();
+            DateTime today = DateTime.Today, first = today.AddDays(-(days - 1)), weekStart = today.AddDays(-6);
             foreach (var file in Directory.EnumerateFiles(dir, "*.jsonl", SearchOption.AllDirectories))
             {
                 try
                 {
-                    if (File.GetLastWriteTime(file) < today) continue;
+                    if (File.GetLastWriteTime(file) < first) continue;
                     string fallback = Path.GetFileName(Path.GetDirectoryName(file));
                     using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                     using (var sr = new StreamReader(fs))
@@ -320,7 +412,8 @@ namespace ClaudeUsage
                             var ts = RxTs.Match(line);
                             DateTimeOffset dto;
                             if (!ts.Success || !DateTimeOffset.TryParse(ts.Groups[1].Value, CultureInfo.InvariantCulture, DateTimeStyles.None, out dto)) continue;
-                            if (dto.LocalDateTime.Date != today) continue;
+                            DateTime day = dto.LocalDateTime.Date;
+                            if (day < first) continue;
                             var mid = RxMsgId.Match(line); var req = RxReq.Match(line);
                             if (mid.Success)
                             {
@@ -337,17 +430,29 @@ namespace ClaudeUsage
                             var cwd = RxCwd.Match(line);
                             string project = cwd.Success ? Path.GetFileName(Regex.Unescape(cwd.Groups[1].Value).TrimEnd('\\', '/')) : fallback;
                             if (string.IsNullOrEmpty(project)) project = fallback;
-                            stats.Tokens += total;
-                            stats.Messages++;
                             long cur;
-                            perProject.TryGetValue(project, out cur);
-                            perProject[project] = cur + total;
+                            stats.PerDay.TryGetValue(day, out cur);
+                            stats.PerDay[day] = cur + total;
+                            if (day >= weekStart)
+                            {
+                                stats.Tokens7d += total;
+                                perWeek.TryGetValue(project, out cur);
+                                perWeek[project] = cur + total;
+                            }
+                            if (day == today)
+                            {
+                                stats.Tokens += total;
+                                stats.Messages++;
+                                perToday.TryGetValue(project, out cur);
+                                perToday[project] = cur + total;
+                            }
                         }
                     }
                 }
                 catch { }
             }
-            stats.Projects = perProject.OrderByDescending(kv => kv.Value).Take(3).ToList();
+            stats.Projects = perToday.OrderByDescending(kv => kv.Value).Take(3).ToList();
+            stats.Projects7d = perWeek.OrderByDescending(kv => kv.Value).Take(5).ToList();
             return stats;
         }
 
@@ -454,7 +559,7 @@ namespace ClaudeUsage
         public string LatestVersion, LatestUrl;
         public string StatusIndicator = "", StatusText;
 
-        ToolStripMenuItem statusItem, connectItem, updateItem, accountsMenu, styleMenu, startupItem, pinItem, notifItem, hotkeyItem, autoUpdateItem;
+        ToolStripMenuItem statusItem, connectItem, updateItem, accountsMenu, styleMenu, themeMenu, widgetItem, startupItem, pinItem, notifItem, hotkeyItem, autoUpdateItem;
         string iconStyle;
         float wavePhase;
         readonly Timer animTimer = new Timer();
@@ -463,6 +568,7 @@ namespace ClaudeUsage
 
         public TrayApp()
         {
+            Theme.Apply(Settings.Get("Theme") ?? "claude");
             iconStyle = Settings.Get("IconStyle") ?? "bars";
             animTimer.Interval = 120;
             animTimer.Tick += (s, e) => { wavePhase += 0.35f; UpdateIcon(); };
@@ -480,8 +586,15 @@ namespace ClaudeUsage
             host.Show();
             foreach (var a in Accounts) InitWeb(a);
 
-            hotkey.Pressed += NewChat;
-            if (Settings.Flag("HotKey", true)) hotkey.Register();
+            hotkey.Pressed += id => { if (id == 1) NewChat(); else ShowPanel(); };
+            if (Settings.Flag("HotKey", true)) { hotkey.Register(1, Keys.C); hotkey.Register(2, Keys.U); }
+            if (Settings.Flag("Widget", false)) ToggleWidget(true);
+            if (!Settings.Flag("Onboarded", false))
+            {
+                var once = new Timer { Interval = 1500 };
+                once.Tick += (s, e) => { once.Stop(); ShowOnboarding(); };
+                once.Start();
+            }
 
             promoteTimer.Interval = 3000;
             promoteTimer.Tick += (s, e) => { promoteTries++; if (AutoPromote() || promoteTries >= 20) promoteTimer.Stop(); };
@@ -753,12 +866,49 @@ namespace ClaudeUsage
             }
             Threshold(a, "5", a.P5, prefix + L.T("Session (5 h)", "Session (5 h)"));
             Threshold(a, "7", a.P7, prefix + L.T("Semaine", "Week"));
+            // Quota bientôt perdu : peu utilisé alors que la réinitialisation approche.
+            if (Settings.Flag("LowAlert", true))
+            {
+                LowAlert(a, "l5", a.P5, 30, prefix, L.T("Il te reste {0} de ta session de 5 h, qui se réinitialise dans {1} : profites-en !",
+                                                         "You still have {0} of your 5-hour session, which resets in {1} — make the most of it!"));
+                LowAlert(a, "l7", a.P7, 24 * 60, prefix, L.T("Il te reste {0} de ta limite de la semaine, qui se réinitialise dans {1} : profites-en !",
+                                                              "You still have {0} of your weekly limit, which resets in {1} — make the most of it!"));
+            }
+            WeeklySummary(a);
+        }
+
+        void LowAlert(Account a, string key, Period p, double window, string prefix, string msg)
+        {
+            if (p == null || !p.Pct.HasValue || !p.Reset.HasValue) return;
+            double left = (p.Reset.Value - DateTime.Now).TotalMinutes;
+            string k = key + "|" + p.Reset.Value.ToString("yyyyMMddHH");
+            if (left <= 0 || left > window || p.Pct.Value > 50 || a.Notified.ContainsKey(k)) return;
+            a.Notified[k] = 1;
+            Toast(prefix + L.T("Quota bientôt perdu", "Quota about to expire"),
+                  string.Format(msg, Math.Round(100 - p.Pct.Value) + " %", L.Duration(left)));
+        }
+
+        void WeeklySummary(Account a)
+        {
+            DateTime now = DateTime.Now;
+            string key = now.ToString("yyyy-MM-dd");
+            if (!Settings.Flag("WeeklySummary", true) || now.DayOfWeek != DayOfWeek.Monday || now.Hour < 9 || Settings.Get("LastSummary") == key) return;
+            double peak; DateTime? busiest;
+            if (!a.History.LastWeek(out peak, out busiest)) return;
+            Settings.Set("LastSummary", key);
+            var parts = new List<string>();
+            if (peak >= 0) parts.Add(string.Format(L.T("utilisation max de la semaine {0} %", "weekly usage peaked at {0}%"), Math.Round(peak)));
+            if (busiest.HasValue) parts.Add(string.Format(L.T("jour le plus chargé : {0}", "busiest day: {0}"), busiest.Value.ToString("dddd", L.Culture)));
+            if (Code != null && Code.Tokens7d > 0) parts.Add(string.Format(L.T("{0} tokens Claude Code", "{0} Claude Code tokens"), CodeStats.Fmt(Code.Tokens7d)));
+            string text = string.Join(", ", parts.ToArray()) + ".";
+            Toast(L.T("Ta semaine avec Claude", "Your week with Claude"), char.ToUpper(text[0], L.Culture) + text.Substring(1));
         }
 
         void Threshold(Account a, string key, Period p, string label)
         {
             if (p == null || !p.Pct.HasValue) return;
-            int level = p.Pct.Value >= 95 ? 95 : p.Pct.Value >= 80 ? 80 : 0;
+            int level = 0;
+            foreach (int th in Thresholds()) if (p.Pct.Value >= th && th > level) level = th;
             string k = key + "|" + (p.Reset.HasValue ? p.Reset.Value.ToString("yyyyMMddHH") : "");
             int prev;
             a.Notified.TryGetValue(k, out prev);
@@ -769,8 +919,35 @@ namespace ClaudeUsage
             }
         }
 
+        public static List<int> Thresholds()
+        {
+            string raw = Settings.Get("Thresholds") ?? "80,95";
+            var list = new List<int>();
+            foreach (var s in raw.Split(','))
+            {
+                int v;
+                if (int.TryParse(s, out v)) list.Add(v);
+            }
+            return list;
+        }
+
+        static void ToggleThreshold(int v)
+        {
+            var list = Thresholds();
+            if (list.Contains(v)) list.Remove(v); else list.Add(v);
+            list.Sort();
+            Settings.Set("Thresholds", string.Join(",", list.Select(x => x.ToString()).ToArray()));
+        }
+
+        static DateTime DndUntil()
+        {
+            long ticks;
+            return long.TryParse(Settings.Get("DndUntil") ?? "0", out ticks) ? new DateTime(ticks) : DateTime.MinValue;
+        }
+
         void Toast(string title, string text)
         {
+            if (DateTime.Now < DndUntil()) return;
             try { tray.ShowBalloonTip(6000, title, text, ToolTipIcon.None); } catch { }
         }
 
@@ -885,7 +1062,7 @@ namespace ClaudeUsage
             Task.Run(() =>
             {
                 CodeStats s = null;
-                try { s = CodeStats.Today(); } catch { }
+                try { s = CodeStats.Collect(30); } catch { }
                 ctxSync.Post(_ => { Code = s; UpdateUI(); }, null);
             });
         }
@@ -949,21 +1126,34 @@ namespace ClaudeUsage
             }
             pinItem = Item(L.T("Toujours afficher dans la barre des tâches", "Always show on the taskbar"), () => SetPinned(!IsPinned()));
             startupItem = Item(L.T("Lancer au démarrage de Windows", "Start with Windows"), ToggleStartup);
-            notifItem = Item(L.T("Notifications", "Notifications"), () => Settings.SetFlag("Notifications", !Settings.Flag("Notifications", true)));
-            hotkeyItem = Item(L.T("Raccourci Ctrl+Alt+Maj+C → nouvelle conversation", "Ctrl+Alt+Shift+C shortcut → new chat"), () =>
+            notifItem = new ToolStripMenuItem(L.T("Notifications", "Notifications"));
+            themeMenu = new ToolStripMenuItem(L.T("Couleurs", "Colors"));
+            foreach (var th in Theme.Themes)
+            {
+                string id = th[0];
+                var it = Item(L.T(th[1], th[2]), () => { Settings.Set("Theme", id); Theme.Apply(id); UpdateUI(); });
+                it.Tag = id;
+                themeMenu.DropDownItems.Add(it);
+            }
+            widgetItem = Item(L.T("Mini-widget sur le bureau", "Desktop mini widget"), () => ToggleWidget(widget == null));
+            hotkeyItem = Item(L.T("Raccourcis Ctrl+Alt+Maj+C (conversation) et +U (panneau)", "Shortcuts Ctrl+Alt+Shift+C (chat) and +U (panel)"), () =>
             {
                 bool on = !Settings.Flag("HotKey", true);
                 Settings.SetFlag("HotKey", on);
-                if (on) hotkey.Register(); else hotkey.Unregister();
+                if (on) { hotkey.Register(1, Keys.C); hotkey.Register(2, Keys.U); } else { hotkey.Unregister(1); hotkey.Unregister(2); }
             });
             autoUpdateItem = Item(L.T("Mises à jour automatiques", "Automatic updates"), () => Settings.SetFlag("AutoUpdate", !Settings.Flag("AutoUpdate", true)));
             var options = new ToolStripMenuItem(L.T("Options", "Options"));
-            options.DropDownItems.AddRange(new ToolStripItem[] { styleMenu, pinItem, startupItem, notifItem, hotkeyItem, autoUpdateItem });
+            options.DropDownItems.AddRange(new ToolStripItem[] { styleMenu, themeMenu, notifItem, widgetItem, new ToolStripSeparator(),
+                pinItem, startupItem, hotkeyItem, autoUpdateItem, new ToolStripSeparator(),
+                Item(L.T("Revoir l'accueil…", "Show welcome again…"), ShowOnboarding) });
 
             ctx.Items.Add(statusItem);
             ctx.Items.Add(connectItem);
             ctx.Items.Add(updateItem);
             ctx.Items.Add(new ToolStripSeparator());
+            ctx.Items.Add(Item(L.T("Statistiques…", "Statistics…"), ShowStats));
+            ctx.Items.Add(Item(L.T("Copier mon usage (image)", "Copy my usage (image)"), CopyUsage));
             ctx.Items.Add(Item(L.T("Nouvelle conversation", "New chat"), NewChat));
             ctx.Items.Add(Item(L.T("Actualiser", "Refresh"), () => { RefreshAll(); RefreshCode(); CheckStatus(); }));
             ctx.Items.Add(Item(L.T("Ouvrir les réglages d'utilisation", "Open usage settings"), OpenUsagePage));
@@ -980,7 +1170,9 @@ namespace ClaudeUsage
             {
                 foreach (ToolStripMenuItem it in styleMenu.DropDownItems) it.Checked = (string)it.Tag == iconStyle;
                 startupItem.Checked = StartupEnabled();
-                notifItem.Checked = Settings.Flag("Notifications", true);
+                BuildNotificationsMenu();
+                foreach (ToolStripMenuItem it in themeMenu.DropDownItems) it.Checked = (string)it.Tag == Theme.Current;
+                widgetItem.Checked = widget != null;
                 hotkeyItem.Checked = Settings.Flag("HotKey", true);
                 autoUpdateItem.Checked = Settings.Flag("AutoUpdate", true);
                 pinItem.Visible = TrayEntries().Count > 0;
@@ -988,6 +1180,90 @@ namespace ClaudeUsage
                 BuildAccountsMenu();
             };
         }
+
+        void BuildNotificationsMenu()
+        {
+            var m = notifItem.DropDownItems;
+            m.Clear();
+            var on = Item(L.T("Activer les notifications", "Enable notifications"), () => Settings.SetFlag("Notifications", !Settings.Flag("Notifications", true)));
+            on.Checked = Settings.Flag("Notifications", true);
+            m.Add(on);
+            m.Add(new ToolStripSeparator());
+            var th = Thresholds();
+            foreach (int v in new[] { 50, 75, 80, 90, 95 })
+            {
+                int val = v;
+                var it = Item(string.Format(L.T("Alerte à {0} %", "Alert at {0}%"), val), () => ToggleThreshold(val));
+                it.Checked = th.Contains(val);
+                m.Add(it);
+            }
+            m.Add(new ToolStripSeparator());
+            var low = Item(L.T("Quota bientôt perdu", "Quota about to expire"), () => Settings.SetFlag("LowAlert", !Settings.Flag("LowAlert", true)));
+            low.Checked = Settings.Flag("LowAlert", true);
+            m.Add(low);
+            var sum = Item(L.T("Résumé du lundi", "Monday summary"), () => Settings.SetFlag("WeeklySummary", !Settings.Flag("WeeklySummary", true)));
+            sum.Checked = Settings.Flag("WeeklySummary", true);
+            m.Add(sum);
+            m.Add(new ToolStripSeparator());
+            DateTime until = DndUntil();
+            if (DateTime.Now < until)
+                m.Add(Item(string.Format(L.T("Ne pas déranger jusqu'à {0} — réactiver", "Do not disturb until {0} — turn off"), L.Hm(until)),
+                           () => Settings.Set("DndUntil", "0")));
+            else
+            {
+                m.Add(Item(L.T("Ne pas déranger pendant 1 h", "Do not disturb for 1 hour"), () => Settings.Set("DndUntil", DateTime.Now.AddHours(1).Ticks.ToString())));
+                m.Add(Item(L.T("Ne pas déranger jusqu'à demain", "Do not disturb until tomorrow"), () => Settings.Set("DndUntil", DateTime.Today.AddDays(1).AddHours(8).Ticks.ToString())));
+            }
+        }
+
+        // ---- Fenêtres : statistiques, mini-widget, accueil, image à partager ----
+
+        StatsForm stats;
+        WidgetForm widget;
+        OnboardingForm onboarding;
+
+        public void ShowStats()
+        {
+            if (stats != null && !stats.IsDisposed) { stats.Activate(); return; }
+            stats = new StatsForm(this);
+            stats.Show();
+        }
+
+        public void ToggleWidget(bool on)
+        {
+            Settings.SetFlag("Widget", on);
+            if (on && widget == null) { widget = new WidgetForm(this); widget.Show(); }
+            else if (!on && widget != null) { widget.Close(); widget = null; }
+        }
+
+        public void ShowOnboarding()
+        {
+            if (onboarding != null && !onboarding.IsDisposed) { onboarding.Activate(); return; }
+            onboarding = new OnboardingForm(this);
+            onboarding.Show();
+            onboarding.Activate();
+        }
+
+        public void CopyUsage()
+        {
+            try
+            {
+                using (var bmp = ShareCard.Render(this)) Clipboard.SetImage(bmp);
+                Toast(L.T("Image copiée", "Image copied"), L.T("Colle-la où tu veux (Ctrl+V).", "Paste it anywhere (Ctrl+V)."));
+            }
+            catch { }
+        }
+
+        public void ShowPanel()
+        {
+            if (!flyout.Visible) flyout.ShowNearTray();
+        }
+
+        public string IconStyle { get { return iconStyle; } }
+        public void ApplyStyle(string id) { SetStyle(id); }
+        public bool StartupOn { get { return StartupEnabled(); } }
+        public void SetStartup(bool on) { if (on != StartupEnabled()) ToggleStartup(); }
+        public bool WidgetOn { get { return widget != null; } }
 
         void BuildAccountsMenu()
         {
@@ -1049,6 +1325,8 @@ namespace ClaudeUsage
             updateItem.Visible = LatestVersion != null;
             if (LatestVersion != null) updateItem.Text = L.T("⬆ Mettre à jour vers ", "⬆ Update to ") + LatestVersion + "…";
             if (flyout.Visible) flyout.Relayout();
+            if (widget != null) widget.Invalidate();
+            if (stats != null && !stats.IsDisposed) stats.Invalidate(true);
         }
 
         void SetStyle(string id)
@@ -1569,6 +1847,7 @@ namespace ClaudeUsage
                     y += S(34);
                 }
                 foreach (var b in new[] {
+                    new { T = L.T("Statistiques…", "Statistics…"), H = "", A = (Action)(() => { Hide(); app.ShowStats(); }) },
                     new { T = L.T("Nouvelle conversation", "New chat"), H = "Ctrl+Alt+" + L.T("Maj", "Shift") + "+C", A = (Action)(() => { Hide(); app.NewChat(); }) },
                     new { T = L.T("Actualiser", "Refresh"), H = "F5", A = (Action)(() => app.RefreshAll()) },
                     new { T = L.T("Ouvrir les réglages d'utilisation", "Open usage settings"), H = "↗", A = (Action)(() => { Hide(); app.OpenUsagePage(); }) } })
@@ -1690,6 +1969,418 @@ namespace ClaudeUsage
             path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
             path.CloseFigure();
             return path;
+        }
+    }
+
+    // ---------------------------------------------------------------- Dessins communs (statistiques, widget, image)
+
+    static class Gfx
+    {
+        public static readonly Color Bg = Color.FromArgb(32, 32, 32), Ink = Color.FromArgb(240, 240, 240),
+            Mute = Color.FromArgb(160, 160, 160), Line = Color.FromArgb(62, 62, 62), Track = Color.FromArgb(64, 64, 64);
+
+        public static Font F(float px, bool bold) { return new Font(bold ? "Segoe UI Semibold" : "Segoe UI", px, GraphicsUnit.Pixel); }
+
+        public static void Text(Graphics g, string s, float x, float y, float px, Color c, bool bold, int align)
+        {
+            using (var f = F(px, bold))
+            using (var b = new SolidBrush(c))
+            {
+                float w = g.MeasureString(s, f).Width;
+                g.DrawString(s, f, b, align == 1 ? x - w : align == 2 ? x - w / 2 : x, y);
+            }
+        }
+
+        public static GraphicsPath Round(RectangleF r, float rad)
+        {
+            var p = new GraphicsPath();
+            float d = Math.Max(0.5f, Math.Min(rad * 2, Math.Min(r.Width, r.Height)));
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        public static void Fill(Graphics g, RectangleF r, float rad, Color c)
+        {
+            using (var p = Round(r, rad)) using (var b = new SolidBrush(c)) g.FillPath(b, p);
+        }
+
+        public static void Level(Graphics g, float x, float y, float w, float h, double frac, Color c)
+        {
+            Fill(g, new RectangleF(x, y, w, h), h / 2, Track);
+            if (frac > 0) Fill(g, new RectangleF(x, y, (float)Math.Max(h, w * Math.Min(1, frac)), h), h / 2, c);
+        }
+
+        public static void LineChart(Graphics g, float x, float y, float w, float h, List<KeyValuePair<DateTime, double>> pts,
+                                     DateTime t0, DateTime t1, Color c, string title, float s)
+        {
+            Text(g, title, x, y - 22 * s, 12 * s, Mute, false, 0);
+            using (var pen = new Pen(Line))
+                foreach (var q in new[] { 0.0, 0.5, 1.0 })
+                {
+                    float yy = y + h - (float)(h * q);
+                    g.DrawLine(pen, x, yy, x + w, yy);
+                    Text(g, (q * 100) + "%", x + w + 4 * s, yy - 7 * s, 9 * s, Mute, false, 0);
+                }
+            double span = Math.Max(1, (t1 - t0).TotalSeconds);
+            var xy = pts.Select(kv => new PointF(x + (float)((kv.Key - t0).TotalSeconds / span) * w, y + h - (float)(Math.Min(100, kv.Value) / 100) * h)).ToList();
+            if (xy.Count < 2) { Text(g, L.T("Pas encore assez de données", "Not enough data yet"), x + w / 2, y + h / 2 - 8 * s, 12 * s, Mute, false, 2); return; }
+            var area = new List<PointF>(xy) { new PointF(xy[xy.Count - 1].X, y + h), new PointF(xy[0].X, y + h) };
+            using (var b = new SolidBrush(Color.FromArgb(50, c))) g.FillPolygon(b, area.ToArray());
+            using (var pen = new Pen(c, 2 * s)) g.DrawLines(pen, xy.ToArray());
+        }
+
+        public static void Bars(Graphics g, float x, float y, float w, float h, double[] values, Color c, Dictionary<int, string> labels, string title, float s)
+        {
+            Text(g, title, x, y - 22 * s, 12 * s, Mute, false, 0);
+            double mx = values.Length > 0 ? values.Max() : 0;
+            float bw = w / Math.Max(1, values.Length);
+            for (int i = 0; i < values.Length; i++)
+            {
+                float bh = mx > 0 ? Math.Max(2, (float)(h * values[i] / mx)) : 2;
+                Fill(g, new RectangleF(x + i * bw + 1.5f * s, y + h - bh, bw - 3 * s, bh), 2 * s, values[i] > 0 ? c : Track);
+            }
+            foreach (var kv in labels) Text(g, kv.Value, x + kv.Key * bw + bw / 2, y + h + 4 * s, 10 * s, Mute, false, 2);
+            if (mx <= 0) Text(g, L.T("Pas encore assez de données", "Not enough data yet"), x + w / 2, y + h / 2 - 8 * s, 12 * s, Mute, false, 2);
+        }
+
+        public static Bitmap IconTile(string style, int size)
+        {
+            var bmp = new Bitmap(size, size);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Color.Transparent);
+                Fill(g, new RectangleF(0, 0, size, size), size * 0.22f, Color.FromArgb(30, 30, 33));
+                g.TranslateTransform(size * 0.1f, size * 0.1f);
+                var st = g.Save();
+                IconStyles.Draw(g, (int)(size * 0.8f), style, 42, 18, true, 0);
+                g.Restore(st);
+            }
+            return bmp;
+        }
+    }
+
+    // Image « mon utilisation » à partager (800 × 420).
+    static class ShareCard
+    {
+        public static Bitmap Render(TrayApp app)
+        {
+            var a = app.Active;
+            var bmp = new Bitmap(800, 420);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                using (var b = new LinearGradientBrush(new Rectangle(0, 0, 800, 420), Color.FromArgb(31, 31, 33), Color.FromArgb(46, 38, 36), 30f)) g.FillRectangle(b, 0, 0, 800, 420);
+                var st = g.Save();
+                g.TranslateTransform(48, 96);
+                IconStyles.Draw(g, 220, "rings", a.P5 == null ? null : a.P5.Pct, a.P7 == null ? null : a.P7.Pct, true, 0);
+                g.Restore(st);
+                Gfx.Text(g, L.T("Mon utilisation de Claude", "My Claude usage"), 310, 60, 32, Gfx.Ink, true, 0);
+                Gfx.Text(g, DateTime.Now.ToString("d", L.Culture) + " · " + L.Hm(DateTime.Now), 310, 104, 16, Gfx.Mute, false, 0);
+                float y = 158;
+                foreach (var row in new[] { new { L = L.T("Session (5 h)", "Session (5 h)"), P = a.P5, C = Theme.Session }, new { L = L.T("Semaine", "Week"), P = a.P7, C = Theme.Week } })
+                {
+                    Gfx.Text(g, row.L, 310, y, 19, Gfx.Ink, false, 0);
+                    Gfx.Text(g, TrayApp.Pct(row.P), 750, y - 3, 24, row.C, true, 1);
+                    Gfx.Level(g, 310, y + 32, 440, 10, row.P != null && row.P.Pct.HasValue ? row.P.Pct.Value / 100 : 0, row.C);
+                    y += 72;
+                }
+                if (app.Code != null && app.Code.Tokens > 0)
+                    Gfx.Text(g, L.T("Claude Code aujourd'hui : ", "Claude Code today: ") + CodeStats.Fmt(app.Code.Tokens) + " tokens", 310, y + 2, 16, Gfx.Mute, false, 0);
+                Gfx.Text(g, "Claude Usage Bar · github.com/ybabais/claude-usage-bar", 400, 386, 13, Gfx.Mute, false, 2);
+            }
+            return bmp;
+        }
+    }
+
+    // ---------------------------------------------------------------- Fenêtre de statistiques
+
+    class StatsForm : Form
+    {
+        readonly TrayApp app;
+        readonly float s;
+        readonly Panel canvas;
+
+        public StatsForm(TrayApp a)
+        {
+            app = a;
+            using (var g = CreateGraphics()) s = g.DpiX / 96f;
+            Text = L.T("Statistiques — Claude Usage", "Statistics — Claude Usage");
+            StartPosition = FormStartPosition.CenterScreen;
+            ClientSize = new Size((int)(780 * s), (int)(770 * s));
+            MinimumSize = new Size((int)(640 * s), (int)(600 * s));
+            BackColor = Gfx.Bg;
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            canvas = new DoubleBufferedPanel { Dock = DockStyle.Fill, BackColor = Gfx.Bg };
+            canvas.Paint += (o, e) => Draw(e.Graphics);
+            canvas.Resize += (o, e) => canvas.Invalidate();
+            var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = (int)(52 * s), Padding = new Padding((int)(12 * s)), BackColor = Color.FromArgb(43, 43, 43) };
+            bar.Controls.Add(Btn(L.T("Exporter en CSV…", "Export to CSV…"), Export));
+            bar.Controls.Add(Btn(L.T("Copier mon usage (image)", "Copy my usage (image)"), app.CopyUsage));
+            bar.Controls.Add(Btn(L.T("Fermer", "Close"), Close));
+            Controls.Add(canvas);
+            Controls.Add(bar);
+            try { int dark = 1; Native.DwmSetWindowAttribute(Handle, 20, ref dark, 4); } catch { }
+        }
+
+        Button Btn(string text, Action act)
+        {
+            var b = new Button { Text = text, AutoSize = true, FlatStyle = FlatStyle.Flat, ForeColor = Gfx.Ink, BackColor = Color.FromArgb(58, 58, 58) };
+            b.FlatAppearance.BorderColor = Color.FromArgb(80, 80, 80);
+            b.Click += (o, e) => act();
+            return b;
+        }
+
+        public new void Invalidate(bool children) { canvas.Invalidate(); }
+
+        void Draw(Graphics g)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            var a = app.Active;
+            float x = 28 * s, w = canvas.Width - 80 * s, half = (w - 24 * s) / 2;
+            Gfx.Text(g, L.T("Statistiques", "Statistics") + (app.Accounts.Count > 1 ? "  ·  " + app.DisplayName(a) : ""), x, 18 * s, 22 * s, Gfx.Ink, true, 0);
+            float y = 62 * s;
+            int i = 0;
+            foreach (var row in new[] { new { L = L.T("Session (5 h)", "Session (5 h)"), P = a.P5, C = Theme.Session }, new { L = L.T("Semaine", "Week"), P = a.P7, C = Theme.Week } })
+            {
+                float bx = x + i * (half + 24 * s);
+                Gfx.Text(g, row.L, bx, y, 14 * s, Gfx.Ink, true, 0);
+                Gfx.Text(g, TrayApp.Pct(row.P), bx + half, y - 3 * s, 18 * s, row.C, true, 1);
+                Gfx.Level(g, bx, y + 24 * s, half, 8 * s, row.P != null && row.P.Pct.HasValue ? row.P.Pct.Value / 100 : 0, row.C);
+                Gfx.Text(g, row.P == null ? "" : TrayApp.ResetText(row.P.Reset, i == 1), bx, y + 38 * s, 11 * s, Gfx.Mute, false, 0);
+                i++;
+            }
+            DateTime now = DateTime.Now;
+            y = 160 * s;
+            Gfx.LineChart(g, x, y, w, 90 * s, a.History.Since(30).Where(p => p.P7.HasValue).Select(p => new KeyValuePair<DateTime, double>(p.Time, p.P7.Value)).ToList(),
+                          now.AddDays(-30), now, Theme.Week, L.T("Semaine — 30 derniers jours", "Week — last 30 days"), s);
+            y += 135 * s;
+            Gfx.LineChart(g, x, y, w, 90 * s, a.History.Since(7).Where(p => p.P5.HasValue).Select(p => new KeyValuePair<DateTime, double>(p.Time, p.P5.Value)).ToList(),
+                          now.AddDays(-7), now, Theme.Session, L.T("Session (5 h) — 7 derniers jours", "Session (5 h) — last 7 days"), s);
+            y += 135 * s;
+            Gfx.Bars(g, x, y, half, 70 * s, a.History.BusyHours(), Theme.Session,
+                     new Dictionary<int, string> { { 0, "0h" }, { 6, "6h" }, { 12, "12h" }, { 18, "18h" } }, L.T("Heures les plus chargées", "Busiest hours"), s);
+            string codeTitle = L.T("Claude Code — tokens par jour (14 j)", "Claude Code — tokens per day (14 d)");
+            if (app.Code == null)
+            {
+                Gfx.Text(g, codeTitle, x + half + 24 * s, y - 22 * s, 12 * s, Gfx.Mute, false, 0);
+                Gfx.Text(g, L.T("Claude Code n'est pas utilisé sur cet ordinateur", "Claude Code isn't used on this computer"), x + half + 24 * s + half / 2, y + 30 * s, 12 * s, Gfx.Mute, false, 2);
+            }
+            else
+            {
+                var days = Enumerable.Range(0, 14).Select(n => DateTime.Today.AddDays(n - 13)).ToList();
+                var labels = new Dictionary<int, string>();
+                for (int q = 1; q < 14; q += 4) labels[q] = days[q].ToString("dd/MM");
+                Gfx.Bars(g, x + half + 24 * s, y, half, 70 * s, days.Select(d => { long v; return app.Code.PerDay.TryGetValue(d, out v) ? (double)v : 0; }).ToArray(),
+                         Theme.Week, labels, codeTitle, s);
+            }
+            y += 116 * s;
+            if (app.Code != null && app.Code.Projects7d.Count > 0)
+            {
+                Gfx.Text(g, L.T("Projets Claude Code les plus actifs (7 jours)", "Most active Claude Code projects (7 days)"), x, y, 12 * s, Gfx.Mute, false, 0);
+                double mx = app.Code.Projects7d[0].Value;
+                int k = 0;
+                foreach (var pr in app.Code.Projects7d)
+                {
+                    float yy = y + 22 * s + k++ * 22 * s;
+                    Gfx.Text(g, pr.Key, x, yy, 12 * s, Gfx.Ink, false, 0);
+                    Gfx.Level(g, x + 200 * s, yy + 6 * s, w - 290 * s, 7 * s, pr.Value / mx, Theme.Week);
+                    Gfx.Text(g, CodeStats.Fmt(pr.Value), x + w, yy, 12 * s, Gfx.Mute, false, 1);
+                }
+            }
+        }
+
+        void Export()
+        {
+            using (var dlg = new SaveFileDialog { Filter = "CSV|*.csv", FileName = "claude-usage.csv" })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                var a = app.Active;
+                var sb = new System.Text.StringBuilder();
+                sb.AppendLine("time,session_pct,week_pct,session_resets_at,week_resets_at");
+                Func<double?, string> n = v => v.HasValue ? v.Value.ToString("0.0", CultureInfo.InvariantCulture) : "";
+                Func<DateTime?, string> d = v => v.HasValue ? v.Value.ToString("s", CultureInfo.InvariantCulture) : "";
+                foreach (var p in a.History.Samples) sb.AppendLine(d(p.Time) + "," + n(p.P5) + "," + n(p.P7) + "," + d(p.R5) + "," + d(p.R7));
+                if (app.Code != null && app.Code.PerDay.Count > 0)
+                {
+                    sb.AppendLine();
+                    sb.AppendLine("date,claude_code_tokens");
+                    foreach (var kv in app.Code.PerDay.OrderBy(k => k.Key)) sb.AppendLine(kv.Key.ToString("yyyy-MM-dd") + "," + kv.Value);
+                }
+                File.WriteAllText(dlg.FileName, sb.ToString());
+            }
+        }
+    }
+
+    class DoubleBufferedPanel : Panel
+    {
+        public DoubleBufferedPanel() { DoubleBuffered = true; ResizeRedraw = true; }
+    }
+
+    // ---------------------------------------------------------------- Mini-widget flottant
+
+    class WidgetForm : Form
+    {
+        readonly TrayApp app;
+        readonly float s;
+
+        public WidgetForm(TrayApp a)
+        {
+            app = a;
+            using (var g = CreateGraphics()) s = g.DpiX / 96f;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            DoubleBuffered = true;
+            StartPosition = FormStartPosition.Manual;
+            BackColor = Color.FromArgb(28, 28, 30);
+            Opacity = 0.94;
+            Size = new Size((int)(286 * s), (int)(64 * s));
+            int px, py;
+            var wa = Screen.PrimaryScreen.WorkingArea;
+            if (int.TryParse(Settings.Get("WidgetX") ?? "", out px) && int.TryParse(Settings.Get("WidgetY") ?? "", out py)
+                && Screen.AllScreens.Any(sc => sc.WorkingArea.Contains(px + 10, py + 10)))
+                Location = new Point(px, py);
+            else
+                Location = new Point(wa.Right - Width - (int)(24 * s), wa.Top + (int)(24 * s));
+            var menu = new ContextMenuStrip();
+            menu.Items.Add(L.T("Statistiques…", "Statistics…"), null, (o, e) => app.ShowStats());
+            menu.Items.Add(L.T("Masquer le widget", "Hide widget"), null, (o, e) => app.ToggleWidget(false));
+            ContextMenuStrip = menu;
+            MouseDown += (o, e) =>
+            {
+                if (e.Button != MouseButtons.Left) return;
+                Native.ReleaseCapture();
+                Native.SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero);   // déplacer la fenêtre comme par sa barre de titre
+            };
+            LocationChanged += (o, e) => { Settings.Set("WidgetX", Left.ToString()); Settings.Set("WidgetY", Top.ToString()); };
+            using (var path = Gfx.Round(new RectangleF(0, 0, Width, Height), 12 * s)) Region = new Region(path);
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get { var cp = base.CreateParams; cp.ExStyle |= 0x80 | 0x08000000; return cp; }   // fenêtre outil, sans prendre le focus
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            var a = app.Active;
+            int i = 0;
+            foreach (var row in new[] { new { L = "5 h", P = a.P5, C = Theme.Session }, new { L = L.T("Sem.", "Wk"), P = a.P7, C = Theme.Week } })
+            {
+                float y = (14 + i * 26) * s;
+                Gfx.Text(g, row.L, 12 * s, y - 1 * s, 11 * s, Gfx.Mute, false, 0);
+                Gfx.Level(g, 50 * s, y + 4 * s, 112 * s, 7 * s, row.P != null && row.P.Pct.HasValue ? row.P.Pct.Value / 100 : 0, row.C);
+                Gfx.Text(g, TrayApp.Pct(row.P), 214 * s, y - 3 * s, 13 * s, Gfx.Ink, true, 1);
+                if (row.P != null && row.P.Reset.HasValue)
+                    Gfx.Text(g, L.Duration((row.P.Reset.Value - DateTime.Now).TotalMinutes), Width - 10 * s, y - 1 * s, 10 * s, Gfx.Mute, false, 1);
+                i++;
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Écran d'accueil
+
+    class OnboardingForm : Form
+    {
+        readonly TrayApp app;
+        readonly float s;
+        readonly Panel[] pages = new Panel[3];
+        readonly Button back, next;
+        readonly Label dots;
+        int page;
+
+        public OnboardingForm(TrayApp a)
+        {
+            app = a;
+            using (var g = CreateGraphics()) s = g.DpiX / 96f;
+            Text = L.T("Bienvenue dans Claude Usage", "Welcome to Claude Usage");
+            StartPosition = FormStartPosition.CenterScreen;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ClientSize = new Size((int)(580 * s), (int)(470 * s));
+            BackColor = Color.White;
+            Font = new Font("Segoe UI", 10f);
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            pages[0] = Page(L.T("Bienvenue dans Claude Usage", "Welcome to Claude Usage"),
+                L.T("Ton utilisation de Claude d'un coup d'œil : la session de 5 heures et la limite de la semaine, avec des prévisions, des statistiques et des alertes utiles.",
+                    "Your Claude usage at a glance: the 5-hour session and the weekly limit, with forecasts, statistics and helpful alerts."));
+            var hero = new PictureBox { Image = Gfx.IconTile("rings", (int)(150 * s)), SizeMode = PictureBoxSizeMode.AutoSize };
+            hero.Location = new Point((ClientSize.Width - hero.Image.Width) / 2, (int)(150 * s));
+            pages[0].Controls.Add(hero);
+            var legend = new Label { AutoSize = true, Text = "●  " + L.T("Session de 5 h", "5-hour session") + "        ●  " + L.T("Semaine", "Week"), ForeColor = Color.FromArgb(90, 90, 90) };
+            legend.Location = new Point((int)(200 * s), (int)(320 * s));
+            pages[0].Controls.Add(legend);
+
+            pages[1] = Page(L.T("Choisis ton style", "Pick your style"), L.T("Tu pourras le changer à tout moment dans Options → Style de l'icône.", "You can change it anytime in Options → Icon style."));
+            int col = 0, rowY = (int)(130 * s);
+            foreach (var st in IconStyles.All)
+            {
+                string id = st[0];
+                int x = (int)((28 + col * 108) * s);
+                var pic = new PictureBox { Image = Gfx.IconTile(id, (int)(72 * s)), SizeMode = PictureBoxSizeMode.AutoSize, Location = new Point(x + (int)(10 * s), rowY), Cursor = Cursors.Hand };
+                var rb = new RadioButton { Text = L.T(st[1], st[2]), AutoSize = false, Size = new Size((int)(104 * s), (int)(44 * s)), Location = new Point(x, rowY + (int)(80 * s)), Checked = app.IconStyle == id };
+                rb.CheckedChanged += (o, e) => { if (rb.Checked) app.ApplyStyle(id); };
+                pic.Click += (o, e) => rb.Checked = true;
+                pages[1].Controls.Add(pic);
+                pages[1].Controls.Add(rb);
+                col++;
+            }
+
+            pages[2] = Page(L.T("Dernières options", "Final options"), L.T("Tout se règle aussi plus tard dans le menu Options.", "Everything can also be changed later in the Options menu."));
+            int cy = (int)(130 * s);
+            Check(pages[2], ref cy, L.T("Notifications (80 % et 95 %, fin de session)", "Notifications (80% and 95%, session reset)"), Settings.Flag("Notifications", true), v => Settings.SetFlag("Notifications", v));
+            Check(pages[2], ref cy, L.T("Alerte « quota bientôt perdu »", "“Quota about to expire” alert"), Settings.Flag("LowAlert", true), v => Settings.SetFlag("LowAlert", v));
+            Check(pages[2], ref cy, L.T("Mini-widget sur le bureau", "Desktop mini widget"), app.WidgetOn, v => app.ToggleWidget(v));
+            Check(pages[2], ref cy, L.T("Lancer au démarrage de Windows", "Start with Windows"), app.StartupOn, v => app.SetStartup(v));
+
+            foreach (var p in pages) Controls.Add(p);
+            dots = new Label { AutoSize = true, Location = new Point((int)(24 * s), ClientSize.Height - (int)(44 * s)), ForeColor = Color.FromArgb(90, 90, 90) };
+            back = new Button { Text = L.T("Retour", "Back"), Size = new Size((int)(96 * s), (int)(32 * s)), Location = new Point(ClientSize.Width - (int)(224 * s), ClientSize.Height - (int)(48 * s)) };
+            next = new Button { Size = new Size((int)(110 * s), (int)(32 * s)), Location = new Point(ClientSize.Width - (int)(124 * s), ClientSize.Height - (int)(48 * s)), BackColor = Color.FromArgb(0, 103, 192), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
+            next.FlatAppearance.BorderSize = 0;
+            back.Click += (o, e) => Go(-1);
+            next.Click += (o, e) => { if (page == pages.Length - 1) Close(); else Go(1); };
+            Controls.Add(dots); Controls.Add(back); Controls.Add(next);
+            dots.BringToFront(); back.BringToFront(); next.BringToFront();
+            FormClosed += (o, e) => Settings.SetFlag("Onboarded", true);
+            Go(0);
+        }
+
+        Panel Page(string title, string body)
+        {
+            var p = new Panel { Dock = DockStyle.Fill, BackColor = Color.White };
+            p.Controls.Add(new Label { Text = title, Font = new Font("Segoe UI Semibold", 16f), AutoSize = true, Location = new Point((int)(24 * s), (int)(22 * s)) });
+            p.Controls.Add(new Label { Text = body, AutoSize = false, Size = new Size(ClientSize.Width - (int)(48 * s), (int)(60 * s)), Location = new Point((int)(26 * s), (int)(64 * s)), ForeColor = Color.FromArgb(70, 70, 70) });
+            return p;
+        }
+
+        void Check(Panel p, ref int y, string text, bool state, Action<bool> set)
+        {
+            var c = new CheckBox { Text = text, Checked = state, AutoSize = true, Location = new Point((int)(28 * s), y) };
+            c.CheckedChanged += (o, e) => set(c.Checked);
+            p.Controls.Add(c);
+            y += (int)(34 * s);
+        }
+
+        void Go(int d)
+        {
+            page = Math.Max(0, Math.Min(pages.Length - 1, page + d));
+            for (int i = 0; i < pages.Length; i++) pages[i].Visible = i == page;
+            dots.Text = string.Join("  ", Enumerable.Range(0, pages.Length).Select(j => j == page ? "●" : "○").ToArray());
+            back.Enabled = page > 0;
+            next.Text = page == pages.Length - 1 ? L.T("C'est parti", "Let's go") : L.T("Suivant", "Next");
         }
     }
 
