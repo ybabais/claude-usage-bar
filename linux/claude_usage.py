@@ -1736,7 +1736,7 @@ class Onboarding(Gtk.Window):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=28)
         h = Gtk.Label(xalign=0)
         h.set_markup("<span size='x-large' weight='bold'>%s</span>" % GLib.markup_escape_text(title))
-        b = Gtk.Label(label=body, xalign=0, wrap=True)
+        b = Gtk.Label(label=body, xalign=0, wrap=True, width_chars=62, max_width_chars=62)
         box.pack_start(h, False, False, 0)
         box.pack_start(b, False, False, 0)
         return box
