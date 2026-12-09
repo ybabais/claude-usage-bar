@@ -26,3 +26,13 @@ All team members use multi‑factor authentication on GitHub and SignPath.
 ## Privacy
 
 The app talks only to `claude.ai` (and, if Claude Code is signed in, `api.anthropic.com`) to read the user's own usage. It sends no data to the project or any third party, and has no telemetry.
+
+## Setup (maintainers)
+
+Once SignPath Foundation approves the project, add in **GitHub → Settings → Secrets and variables → Actions**:
+
+- Secret `SIGNPATH_API_TOKEN`: a SignPath CI user token with *Submitter* rights on the project.
+- Variable `SIGNPATH_ORGANIZATION_ID`: the organization ID (from the SignPath dashboard URL).
+- Optional variables `SIGNPATH_PROJECT_SLUG` (default `claude-usage-bar`) and `SIGNPATH_POLICY_SLUG` (default `release-signing`).
+
+The workflow then signs `ClaudeUsage-Setup.exe` automatically before publishing each release. Without them, releases are built unsigned.
