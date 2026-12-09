@@ -29,6 +29,9 @@ Copy-Item (Join-Path $lib.FullName 'Microsoft.Web.WebView2.Core.dll'), (Join-Pat
 Copy-Item (Join-Path $pkg "runtimes\$arch\native\WebView2Loader.dll") $dest -Force
 
 Write-Host "-> Compilation..."
+$appVer = if ($env:VERSION) { $env:VERSION } else { '0.0.0' }
+$buildInfo = Join-Path $dest 'BuildInfo.cs'
+"namespace ClaudeUsage { static class BuildInfo { public const string Version = `"$appVer`"; } }" | Set-Content -Path $buildInfo -Encoding UTF8
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path $csc)) { $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }
 if (-not (Test-Path $csc)) { throw ".NET Framework 4 introuvable (csc.exe)." }
@@ -38,7 +41,7 @@ $iconArg = if (Test-Path $ico) { "/win32icon:$ico" } else { "/nologo" }
     /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
     /r:System.Net.Http.dll /r:System.Web.Extensions.dll `
     "/r:$dest\Microsoft.Web.WebView2.Core.dll" "/r:$dest\Microsoft.Web.WebView2.WinForms.dll" `
-    "$src\ClaudeUsage.cs"
+    "$src\ClaudeUsage.cs" $buildInfo
 if ($LASTEXITCODE -ne 0) { throw "La compilation a échoué (voir ci-dessus)." }
 
 if ($BuildOnly) { Write-Host "OK : $dest\ClaudeUsage.exe"; return }

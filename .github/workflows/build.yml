@@ -63,7 +63,11 @@ jobs:
           cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
           for arch in arm64 x86_64; do
-            xcrun swiftc -O -target $arch-apple-macos12 macos/main.swift -o build/ClaudeUsage-$arch -framework AppKit -framework WebKit
+            if ! xcrun swiftc -O -target $arch-apple-macos12 macos/main.swift -o build/ClaudeUsage-$arch -framework AppKit -framework WebKit -framework UserNotifications -framework Carbon 2> build/swift-$arch.log; then
+              cat build/swift-$arch.log
+              grep -E "error:" build/swift-$arch.log | head -40 | sed 's/^/::error::/'
+              exit 1
+            fi
           done
           lipo -create build/ClaudeUsage-arm64 build/ClaudeUsage-x86_64 -output "$APP/Contents/MacOS/ClaudeUsage"
           codesign --force --deep --sign - "$APP"
@@ -89,8 +93,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Compile
-        shell: powershell
-        run: ./windows/install.ps1 -BuildOnly
+        shell: pwsh
+        run: |
+          $log = & powershell -NoProfile -ExecutionPolicy Bypass -File windows/install.ps1 -BuildOnly 2>&1
+          $code = $LASTEXITCODE
+          $log | ForEach-Object { "$_" }
+          if ($code -ne 0) {
+            $log | Select-String 'error CS' | Select-Object -First 40 | ForEach-Object { "::error::$($_.Line)" }
+            exit 1
+          }
       - name: Collect WebView2 loaders for every architecture
         shell: pwsh
         run: |
