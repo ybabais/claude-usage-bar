@@ -17,6 +17,12 @@ using Microsoft.Win32;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
+[assembly: System.Reflection.AssemblyTitle("Claude Usage")]
+[assembly: System.Reflection.AssemblyProduct("Claude Usage")]
+[assembly: System.Reflection.AssemblyDescription("Claude usage limits in the system tray")]
+[assembly: System.Reflection.AssemblyCompany("Mathis Quideau")]
+[assembly: System.Reflection.AssemblyCopyright("Copyright (c) 2026 Mathis Quideau - MIT License")]
+
 namespace ClaudeUsage
 {
     class Period { public double? Pct; public DateTime? Reset; }
@@ -156,7 +162,9 @@ namespace ClaudeUsage
         public bool NeedsLogin;
         public DateTime FlyoutClosedAt = DateTime.MinValue;
 
-        ToolStripMenuItem statusItem, connectItem, numberItem, startupItem;
+        ToolStripMenuItem statusItem, connectItem, numberItem, startupItem, pinItem;
+        readonly Timer promoteTimer = new Timer();
+        int promoteTries;
         bool numberMode;
 
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -173,6 +181,11 @@ namespace ClaudeUsage
             UpdateIcon();
             tray.Visible = true;
             SystemEvents.UserPreferenceChanged += (s, e) => UpdateIcon();
+
+            // Windows 11 range les nouvelles icônes derrière la flèche ^ : on demande qu'elle reste visible.
+            promoteTimer.Interval = 3000;
+            promoteTimer.Tick += (s, e) => { promoteTries++; if (AutoPromote() || promoteTries >= 20) promoteTimer.Stop(); };
+            promoteTimer.Start();
 
             web.Dock = DockStyle.Fill;
             host.Controls.Add(web);
@@ -393,6 +406,8 @@ namespace ClaudeUsage
             }));
             ctx.Items.Add(new ToolStripSeparator());
             ctx.Items.Add(numberItem);
+            pinItem = new ToolStripMenuItem("Toujours afficher dans la barre des tâches", null, (s, e) => SetPinned(!IsPinned()));
+            ctx.Items.Add(pinItem);
             ctx.Items.Add(startupItem);
             ctx.Items.Add(new ToolStripMenuItem("Se déconnecter de claude.ai", null, (s, e) => Logout()));
             ctx.Items.Add(new ToolStripSeparator());
@@ -401,6 +416,9 @@ namespace ClaudeUsage
             {
                 numberItem.Checked = numberMode;
                 startupItem.Checked = StartupEnabled();
+                var entries = TrayEntries();
+                pinItem.Visible = entries.Count > 0;   // Windows 11 seulement
+                pinItem.Checked = IsPinned();
             };
         }
 
@@ -531,6 +549,84 @@ namespace ClaudeUsage
         static void WriteSetting(string name, string value)
         {
             try { using (var k = Registry.CurrentUser.CreateSubKey(SettingsKey)) k.SetValue(name, value); } catch { }
+        }
+
+        // ---- Icône toujours visible (Windows 11 : HKCU\Control Panel\NotifyIconSettings\<id>\IsPromoted) ----
+
+        const string TrayKey = @"Control Panel\NotifyIconSettings";
+
+        static List<string> TrayEntries()
+        {
+            var list = new List<string>();
+            try
+            {
+                using (var root = Registry.CurrentUser.OpenSubKey(TrayKey))
+                {
+                    if (root == null) return list;
+                    foreach (string name in root.GetSubKeyNames())
+                        using (var k = root.OpenSubKey(name))
+                        {
+                            var path = k == null ? null : k.GetValue("ExecutablePath") as string;
+                            if (path != null && path.EndsWith("\\ClaudeUsage.exe", StringComparison.OrdinalIgnoreCase))
+                                list.Add(TrayKey + "\\" + name);
+                        }
+                }
+            }
+            catch { }
+            return list;
+        }
+
+        // À chaque nouvelle entrée créée par Windows (1er lancement, mise à jour), on la rend visible,
+        // sauf si l'utilisateur a choisi de la masquer (dans Windows ou dans notre menu).
+        bool AutoPromote()
+        {
+            if (ReadSetting("PinTray") == "0") return true;
+            var entries = TrayEntries();
+            if (entries.Count == 0) return false;
+            bool changed = false;
+            foreach (var path in entries)
+                try
+                {
+                    using (var k = Registry.CurrentUser.OpenSubKey(path, true))
+                        if (k != null && k.GetValue("IsPromoted") == null)
+                        {
+                            k.SetValue("IsPromoted", 1, RegistryValueKind.DWord);
+                            changed = true;
+                        }
+                }
+                catch { }
+            if (changed) RefreshTray();
+            return true;
+        }
+
+        bool IsPinned()
+        {
+            foreach (var path in TrayEntries())
+                try
+                {
+                    using (var k = Registry.CurrentUser.OpenSubKey(path))
+                    {
+                        object v = k == null ? null : k.GetValue("IsPromoted");
+                        if (v is int && (int)v == 1) return true;
+                    }
+                }
+                catch { }
+            return false;
+        }
+
+        void SetPinned(bool on)
+        {
+            WriteSetting("PinTray", on ? "1" : "0");
+            foreach (var path in TrayEntries())
+                try { using (var k = Registry.CurrentUser.OpenSubKey(path, true)) if (k != null) k.SetValue("IsPromoted", on ? 1 : 0, RegistryValueKind.DWord); }
+                catch { }
+            RefreshTray();
+        }
+
+        void RefreshTray()
+        {
+            tray.Visible = false;
+            tray.Visible = true;
         }
 
         static bool StartupEnabled()
