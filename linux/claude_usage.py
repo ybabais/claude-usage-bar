@@ -149,7 +149,7 @@ USAGE_JS = r"""
     for (const l of b.limits) {
       if (!l || typeof l !== 'object') continue;
       const txt = JSON.stringify([Object.keys(l), Object.values(l).filter(v => typeof v === 'string' && !/\d{4}-\d\d-\d\dT/.test(v))]).toLowerCase();
-      const model = (txt.match(/opus|sonnet|haiku/) || [null])[0];
+      const model = (txt.match(/opus|sonnet|haiku|fable|mythos/) || [null])[0];
       const kind = /5h|five|hour|session/.test(txt) ? 'five_hour' : /7d|seven|week/.test(txt) ? (model ? 'seven_day_' + model : 'seven_day') : null;
       if (!kind || out[kind]) continue;
       let u = l.utilization ?? l.percent ?? l.percentage ?? l.used_percent ?? l.usage;
@@ -168,14 +168,15 @@ USAGE_JS = r"""
     const o = await fetch('/api/organizations', { credentials: 'include' });
     if (!o.ok) { send({ kind: 'usage', status: o.status }); return; }
     const orgs = (await o.json()) || [];
+    const planOf = (x) => { const t = ((x.capabilities || []).join(' ') + ' ' + (x.rate_limit_tier || '') + ' ' + (x.billing_type || '')).toLowerCase(); if (/ultra/.test(t)) return 'ultra'; if (/max_?20/.test(t)) return 'max20'; if (/max/.test(t)) return 'max5'; if (/enterprise/.test(t)) return 'enterprise'; if (/team|raven/.test(t)) return 'team'; if (/claude_pro|_pro\b/.test(t)) return 'pro'; return (x.capabilities || []).includes('chat') ? 'free' : ''; };
     const isChat = (x) => (x.capabilities || []).includes('chat');
     const ordered = orgs.filter(isChat).concat(orgs.filter(x => !isChat(x)));
-    const diag = { orgs: orgs.map(x => ({ capabilities: x.capabilities || [] })), tried: [] };
+    const diag = { orgs: orgs.map(x => ({ capabilities: x.capabilities || [], tier: x.rate_limit_tier || null, plan: planOf(x) })), tried: [] };
     let first = null;
     for (const org of ordered) {
       const r = await fetch('/api/organizations/' + org.uuid + '/usage', { credentials: 'include' });
       let body = null;
-      try { body = norm(await r.json()); } catch (e) {}
+      try { body = norm(await r.json()); if (body && typeof body === 'object') body._plan = planOf(org); } catch (e) {}
       diag.tried.push({ status: r.status, body: body });
       if (r.ok && body && (body.five_hour || body.seven_day)) { send({ kind: 'usage', status: 200, body: body, who: who, diag: diag }); return; }
       if (!first) first = { status: r.status, body: body };
@@ -215,6 +216,37 @@ def period(obj):
         return Period(float(obj["utilization"]), parse_date(obj.get("resets_at")))
     except (TypeError, ValueError):
         return None
+
+
+def plan_name(plan):
+    return {"free": T("Gratuit", "Free"), "pro": "Pro", "max5": "Max 5x", "max20": "Max 20x", "ultra": "Ultra",
+            "team": "Team", "enterprise": "Enterprise"}.get(plan, "")
+
+
+def fable_info(a):
+    """Consommation Fable selon l'abonnement : (titre, % de la limite Fable ou None, lignes d'explication), ou None.
+    Règles Anthropic : Max et Ultra incluent Fable jusqu'à 50 % de la limite hebdomadaire ; Pro et les sièges Team
+    Standard le paient avec les crédits d'usage ; l'offre gratuite n'y a pas accès."""
+    plan = a.plan or ""
+    f = a.fable.pct if a.fable and a.fable.pct is not None else None
+    title = "Fable" + (" · " + T("semaine", "week") if f is not None else "") + ("   (%s)" % plan_name(plan) if plan else "")
+    week_left = max(0.0, 100 - a.p7.pct) if a.p7 and a.p7.pct is not None else None
+    if plan in ("max5", "max20", "ultra") or f is not None:
+        room = 50.0 if f is None else 50 * max(0.0, 1 - f / 100)
+        if week_left is not None:
+            room = min(room, week_left)
+        lines = [T("Inclus jusqu'à 50 % de ta limite de la semaine", "Included up to 50% of your weekly limit"),
+                 (T("Encore ≈ %d %% de ta limite de la semaine pour Fable", "≈ %d%% of your weekly limit still available for Fable") if f is not None else
+                  T("Encore au plus %d %% de ta limite de la semaine pour Fable", "At most %d%% of your weekly limit still available for Fable")) % round(room)]
+        return title, f, lines
+    if plan == "pro":
+        return title, None, [T("Non inclus dans Pro : Fable est payé avec les crédits d'usage", "Not included in Pro: Fable is paid with usage credits")]
+    if plan in ("team", "enterprise"):
+        return title, None, [T("Siège Premium : inclus jusqu'à 50 % de ta limite de la semaine", "Premium seat: included up to 50% of your weekly limit"),
+                             T("Siège Standard : payé avec les crédits d'usage", "Standard seat: paid with usage credits")]
+    if plan == "free":
+        return title, None, [T("Fable n'est pas disponible avec l'offre gratuite", "Fable isn't available on the free plan")]
+    return None
 
 
 def pct_text(p):
@@ -658,6 +690,7 @@ class Account:
         self.loading_since = dt.datetime.min
         self.p5 = self.p7 = None
         self.extras = []
+        self.plan, self.fable = "", None
         self.updated = None
         self.status = T("Chargement…", "Loading…")
         self.last_diag = ""
@@ -819,6 +852,9 @@ class App:
                 p = period(body.get(k))
                 if p:
                     a.extras.append((label + T(" · semaine", " · week"), p.pct))
+            a.plan = body.get("_plan") or a.plan
+            a.fable = next((period(v) for k, v in body.items()
+                            if isinstance(k, str) and k.startswith("seven_day_") and re.search("fable|mythos", k) and period(v)), None)
             x = body.get("extra_usage")
             if isinstance(x, dict) and x.get("is_enabled") and period(x):
                 a.extras.append((T("Usage supplémentaire", "Extra usage"), period(x).pct))
@@ -1249,6 +1285,14 @@ class App:
                 self.item("      " + f)
         for label, v in a.extras:
             self.item("%s   %s   %d %%" % (label, bar(Period(v, None), 8), round(v)))
+        fi = fable_info(a)
+        if fi:
+            title, f, lines = fi
+            self.item("%s   %s   %d %%" % (title, bar(Period(f, None), 8), round(f)) if f is not None else title)
+            if f is not None and a.fable.reset:
+                lines = [reset_text(a.fable.reset, True)] + lines
+            for ln in lines:
+                self.item("      " + ln)
 
         if len(self.accounts) > 1:
             self.sep()

@@ -110,6 +110,7 @@ namespace ClaudeUsage
             Week = ColorTranslator.FromHtml("#" + th[4]);
         }
         public static readonly Color Model = Color.FromArgb(156, 120, 230);
+        public static readonly Color Fable = Color.FromArgb(38, 166, 154);
         public static readonly Color Hot = Color.FromArgb(255, 90, 80);
         public static readonly Color Warn = Color.FromArgb(245, 166, 35);
         public static readonly Color Ok = Color.FromArgb(70, 190, 110);
@@ -473,7 +474,8 @@ namespace ClaudeUsage
         public readonly WebView2 Web = new WebView2();
         public bool Ready, Pending, Loading, NeedsLogin, AutoLoginShown, OpenLoginWhenReady;
         public DateTime LoadingSince;
-        public Period P5, P7;
+        public Period P5, P7, Fable;
+        public string Plan = "";
         public readonly List<KeyValuePair<string, double>> Extras = new List<KeyValuePair<string, double>>();
         public DateTime? Updated;
         public string Status = L.T("Chargement…", "Loading…");
@@ -508,7 +510,7 @@ namespace ClaudeUsage
     for (const l of b.limits) {
       if (!l || typeof l !== 'object') continue;
       const txt = JSON.stringify([Object.keys(l), Object.values(l).filter(v => typeof v === 'string' && !/\d{4}-\d\d-\d\dT/.test(v))]).toLowerCase();
-      const model = (txt.match(/opus|sonnet|haiku/) || [null])[0];
+      const model = (txt.match(/opus|sonnet|haiku|fable|mythos/) || [null])[0];
       const kind = /5h|five|hour|session/.test(txt) ? 'five_hour' : /7d|seven|week/.test(txt) ? (model ? 'seven_day_' + model : 'seven_day') : null;
       if (!kind || out[kind]) continue;
       let u = l.utilization ?? l.percent ?? l.percentage ?? l.used_percent ?? l.usage;
@@ -527,14 +529,15 @@ namespace ClaudeUsage
     const o = await fetch('/api/organizations', { credentials: 'include' });
     if (!o.ok) { send({ kind: 'usage', status: o.status }); return; }
     const orgs = (await o.json()) || [];
+    const planOf = (x) => { const t = ((x.capabilities || []).join(' ') + ' ' + (x.rate_limit_tier || '') + ' ' + (x.billing_type || '')).toLowerCase(); if (/ultra/.test(t)) return 'ultra'; if (/max_?20/.test(t)) return 'max20'; if (/max/.test(t)) return 'max5'; if (/enterprise/.test(t)) return 'enterprise'; if (/team|raven/.test(t)) return 'team'; if (/claude_pro|_pro\b/.test(t)) return 'pro'; return (x.capabilities || []).includes('chat') ? 'free' : ''; };
     const isChat = (x) => (x.capabilities || []).includes('chat');
     const ordered = orgs.filter(isChat).concat(orgs.filter(x => !isChat(x)));
-    const diag = { orgs: orgs.map(x => ({ capabilities: x.capabilities || [] })), tried: [] };
+    const diag = { orgs: orgs.map(x => ({ capabilities: x.capabilities || [], tier: x.rate_limit_tier || null, plan: planOf(x) })), tried: [] };
     let first = null;
     for (const org of ordered) {
       const r = await fetch('/api/organizations/' + org.uuid + '/usage', { credentials: 'include' });
       let body = null;
-      try { body = norm(await r.json()); } catch (e) { }
+      try { body = norm(await r.json()); if (body && typeof body === 'object') body._plan = planOf(org); } catch (e) { }
       diag.tried.push({ status: r.status, body: body });
       if (r.ok && body && (body.five_hour || body.seven_day)) { send({ kind: 'usage', status: 200, body: body, who: who, diag: diag }); return; }
       if (!first) first = { status: r.status, body: body };
@@ -813,6 +816,15 @@ namespace ClaudeUsage
                     var p = ParsePeriod(j, kv[0]);
                     if (p != null && p.Pct.HasValue) a.Extras.Add(new KeyValuePair<string, double>(kv[1] + L.T(" · semaine", " · week"), p.Pct.Value));
                 }
+                object plan;
+                if (j.TryGetValue("_plan", out plan) && plan is string && (string)plan != "") a.Plan = (string)plan;
+                a.Fable = null;
+                foreach (var key in j.Keys)
+                    if (key.StartsWith("seven_day_") && (key.Contains("fable") || key.Contains("mythos")))
+                    {
+                        var p = ParsePeriod(j, key);
+                        if (p != null && p.Pct.HasValue) { a.Fable = p; break; }
+                    }
                 object ex;
                 if (j.TryGetValue("extra_usage", out ex) && ex is Dictionary<string, object>)
                 {
@@ -1042,6 +1054,53 @@ namespace ClaudeUsage
 
         // Le bouton « ⬆ Mettre à jour » installe directement (téléchargement vérifié), sans attendre la vérification automatique.
         public void OpenUpdate() { CheckUpdate(true); }
+
+        public static string PlanName(string plan)
+        {
+            switch (plan)
+            {
+                case "free": return L.T("Gratuit", "Free");
+                case "pro": return "Pro";
+                case "max5": return "Max 5x";
+                case "max20": return "Max 20x";
+                case "ultra": return "Ultra";
+                case "team": return "Team";
+                case "enterprise": return "Enterprise";
+                default: return "";
+            }
+        }
+
+        // Consommation Fable selon l'abonnement : titre, % de la limite Fable (ou null) et lignes d'explication ; null s'il n'y a rien à montrer.
+        // Règles Anthropic : Max et Ultra incluent Fable jusqu'à 50 % de la limite hebdomadaire ; Pro et les sièges Team Standard
+        // le paient avec les crédits d'usage ; l'offre gratuite n'y a pas accès.
+        public static Tuple<string, double?, List<string>> FableInfo(Account a)
+        {
+            string plan = a.Plan ?? "";
+            double? f = a.Fable != null ? a.Fable.Pct : null;
+            string title = "Fable" + (f.HasValue ? " · " + L.T("semaine", "week") : "") + (plan != "" ? "   (" + PlanName(plan) + ")" : "");
+            double? weekLeft = a.P7 != null && a.P7.Pct.HasValue ? (double?)Math.Max(0, 100 - a.P7.Pct.Value) : null;
+            var lines = new List<string>();
+            if (plan == "max5" || plan == "max20" || plan == "ultra" || f.HasValue)
+            {
+                double room = f.HasValue ? 50 * Math.Max(0, 1 - f.Value / 100) : 50;
+                if (weekLeft.HasValue) room = Math.Min(room, weekLeft.Value);
+                lines.Add(L.T("Inclus jusqu'à 50 % de ta limite de la semaine", "Included up to 50% of your weekly limit"));
+                lines.Add(string.Format(f.HasValue ? L.T("Encore ≈ {0} % de ta limite de la semaine pour Fable", "≈ {0}% of your weekly limit still available for Fable")
+                                                   : L.T("Encore au plus {0} % de ta limite de la semaine pour Fable", "At most {0}% of your weekly limit still available for Fable"),
+                                        Math.Round(room)));
+            }
+            else if (plan == "pro")
+                lines.Add(L.T("Non inclus dans Pro : Fable est payé avec les crédits d'usage", "Not included in Pro: Fable is paid with usage credits"));
+            else if (plan == "team" || plan == "enterprise")
+            {
+                lines.Add(L.T("Siège Premium : inclus jusqu'à 50 % de ta limite de la semaine", "Premium seat: included up to 50% of your weekly limit"));
+                lines.Add(L.T("Siège Standard : payé avec les crédits d'usage", "Standard seat: paid with usage credits"));
+            }
+            else if (plan == "free")
+                lines.Add(L.T("Fable n'est pas disponible avec l'offre gratuite", "Fable isn't available on the free plan"));
+            else return null;
+            return Tuple.Create(title, f, lines);
+        }
 
         void OpenReleasePage() { Open(LatestUrl ?? "https://github.com/" + Repo + "/releases/latest"); }
 
@@ -1385,7 +1444,7 @@ namespace ClaudeUsage
                 {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.Clear(Color.Transparent);
-                    IconStyles.Draw(g, size, iconStyle, a.P5 == null ? null : a.P5.Pct, a.P7 == null ? null : a.P7.Pct, Theme.TaskbarDark, wavePhase);
+                    IconStyles.Draw(g, size, iconStyle, a.P5 == null ? null : a.P5.Pct, a.P7 == null ? null : a.P7.Pct, Theme.TaskbarDark, wavePhase, true);
                     if (LatestVersion != null || (StatusIndicator != "" && StatusIndicator != "none"))
                     {
                         // Petit point : orange si incident Claude, bleu si mise à jour disponible.
@@ -1547,9 +1606,11 @@ namespace ClaudeUsage
 
         static float F(double? p) { return p.HasValue ? (float)Math.Max(0, Math.Min(1, p.Value / 100)) : 0f; }
 
-        public static void Draw(Graphics g, int size, string style, double? p5, double? p7, bool dark, float phase)
+        // tray = true : version pour la zone de notification (16 px logiques) : formes jusqu'au bord et traits plus épais.
+        public static void Draw(Graphics g, int size, string style, double? p5, double? p7, bool dark, float phase, bool tray = false)
         {
             g.ScaleTransform(size / 32f, size / 32f);
+            if (tray) g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             Color fg = dark ? Color.White : Color.Black;
             Color tr = dark ? Color.FromArgb(77, 255, 255, 255) : Color.FromArgb(56, 0, 0, 0);
             float f5 = F(p5), f7 = F(p7);
@@ -1557,18 +1618,26 @@ namespace ClaudeUsage
             switch (style)
             {
                 case "pie":
-                    Arc(g, tr, 3.5f, 16, 16, 14, 0, 360, false);
-                    if (p7.HasValue) Arc(g, Theme.Week, 3.5f, 16, 16, 14, -90, 360 * Math.Max(0.04f, f7), true);
-                    using (var b = new SolidBrush(tr)) g.FillEllipse(b, 6.5f, 6.5f, 19, 19);
-                    if (p5.HasValue && f5 > 0) using (var b = new SolidBrush(c5)) g.FillPie(b, 6.5f, 6.5f, 19, 19, -90, Math.Min(360f, 360 * f5));
+                {
+                    float rw = tray ? 4.4f : 3.5f, rr = tray ? 13.8f : 14, d0 = tray ? 5.4f : 6.5f, dd = 32 - 2 * d0;
+                    Arc(g, tr, rw, 16, 16, rr, 0, 360, false);
+                    if (p7.HasValue) Arc(g, Theme.Week, rw, 16, 16, rr, -90, 360 * Math.Max(0.04f, f7), true);
+                    using (var b = new SolidBrush(tr)) g.FillEllipse(b, d0, d0, dd, dd);
+                    if (p5.HasValue && f5 > 0) using (var b = new SolidBrush(c5)) g.FillPie(b, d0, d0, dd, dd, -90, Math.Min(360f, 360 * f5));
                     break;
+                }
                 case "bars":
-                    using (var path = RoundRect(2, 2, 12, 28, 3)) Fill(g, tr, path);
-                    using (var path = RoundRect(18, 2, 12, 28, 3)) Fill(g, tr, path);
-                    if (p5.HasValue) { float h = Math.Max(2, 28 * f5); using (var path = RoundRect(2, 30 - h, 12, h, 3)) Fill(g, c5, path); }
-                    if (p7.HasValue) { float h = Math.Max(2, 28 * f7); using (var path = RoundRect(18, 30 - h, 12, h, 3)) Fill(g, Theme.Week, path); }
+                {
+                    float m = tray ? 0.5f : 2, bw = tray ? 14 : 12, x2 = 32 - m - bw, hh = 32 - 2 * m, rad = tray ? 3.5f : 3;
+                    using (var path = RoundRect(m, m, bw, hh, rad)) Fill(g, tr, path);
+                    using (var path = RoundRect(x2, m, bw, hh, rad)) Fill(g, tr, path);
+                    if (p5.HasValue) { float h = Math.Max(2, hh * f5); using (var path = RoundRect(m, 32 - m - h, bw, h, rad)) Fill(g, c5, path); }
+                    if (p7.HasValue) { float h = Math.Max(2, hh * f7); using (var path = RoundRect(x2, 32 - m - h, bw, h, rad)) Fill(g, Theme.Week, path); }
                     break;
+                }
                 case "water":
+                {
+                    float wr = tray ? 14.4f : 14.6f, ww = tray ? 3.2f : 2.6f;
                     using (var b = new SolidBrush(tr)) g.FillEllipse(b, 4, 4, 24, 24);
                     if (p5.HasValue)
                     {
@@ -1589,13 +1658,16 @@ namespace ClaudeUsage
                             g.Clip = old;
                         }
                     }
-                    Arc(g, tr, 2.6f, 16, 16, 14.6f, 0, 360, false);
-                    if (p7.HasValue) Arc(g, Theme.Week, 2.6f, 16, 16, 14.6f, -90, 360 * Math.Max(0.04f, f7), true);
+                    Arc(g, tr, ww, 16, 16, wr, 0, 360, false);
+                    if (p7.HasValue) Arc(g, Theme.Week, ww, 16, 16, wr, -90, 360 * Math.Max(0.04f, f7), true);
                     break;
+                }
                 case "classic":
-                    Arc(g, Green, 4, 16, 16, 13, 135, 270 * 0.7f, false);
-                    Arc(g, Theme.Warn, 4, 16, 16, 13, 135 + 270 * 0.7f, 270 * 0.2f, false);
-                    Arc(g, Theme.Hot, 4, 16, 16, 13, 135 + 270 * 0.9f, 270 * 0.1f, false);
+                {
+                    float cw = tray ? 5 : 4, cr = tray ? 13.5f : 13;
+                    Arc(g, Green, cw, 16, 16, cr, 135, 270 * 0.7f, false);
+                    Arc(g, Theme.Warn, cw, 16, 16, cr, 135 + 270 * 0.7f, 270 * 0.2f, false);
+                    Arc(g, Theme.Hot, cw, 16, 16, cr, 135 + 270 * 0.9f, 270 * 0.1f, false);
                     for (int i = 0; i <= 10; i++)
                     {
                         double a = (135 + 27 * i) * Math.PI / 180;
@@ -1604,19 +1676,25 @@ namespace ClaudeUsage
                     }
                     {
                         double a = (135 + 270 * f5) * Math.PI / 180;
-                        using (var pen = new Pen(fg, 2.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                        using (var pen = new Pen(fg, tray ? 3.4f : 2.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                             g.DrawLine(pen, 16, 16, 16 + 11.5f * (float)Math.Cos(a), 16 + 11.5f * (float)Math.Sin(a));
-                        using (var b = new SolidBrush(fg)) g.FillEllipse(b, 13.2f, 13.2f, 5.6f, 5.6f);
+                        float k = tray ? 7f : 5.6f;
+                        using (var b = new SolidBrush(fg)) g.FillEllipse(b, 16 - k / 2, 16 - k / 2, k, k);
                     }
-                    using (var path = RoundRect(5, 27.5f, 22, 3.2f, 1.6f)) Fill(g, tr, path);
-                    if (p7.HasValue) using (var path = RoundRect(5, 27.5f, Math.Max(3, 22 * f7), 3.2f, 1.6f)) Fill(g, Theme.Week, path);
+                    float by = tray ? 27.4f : 27.5f, bh = tray ? 4.2f : 3.2f, bx = tray ? 4 : 5, bl = 32 - 2 * bx;
+                    using (var path = RoundRect(bx, by, bl, bh, bh / 2)) Fill(g, tr, path);
+                    if (p7.HasValue) using (var path = RoundRect(bx, by, Math.Max(3, bl * f7), bh, bh / 2)) Fill(g, Theme.Week, path);
                     break;
+                }
                 default: // rings
-                    Arc(g, tr, 4.5f, 16, 16, 13, 0, 360, false);
-                    if (p7.HasValue) Arc(g, Theme.Week, 4.5f, 16, 16, 13, -90, 360 * Math.Max(0.04f, f7), true);
-                    Arc(g, tr, 4.5f, 16, 16, 6.4f, 0, 360, false);
-                    if (p5.HasValue) Arc(g, Theme.Session, 4.5f, 16, 16, 6.4f, -90, 360 * Math.Max(0.04f, f5), true);
+                {
+                    float rw = tray ? 5.6f : 4.5f, ro = tray ? 13.2f : 13, ri = tray ? 5.6f : 6.4f;
+                    Arc(g, tr, rw, 16, 16, ro, 0, 360, false);
+                    if (p7.HasValue) Arc(g, Theme.Week, rw, 16, 16, ro, -90, 360 * Math.Max(0.04f, f7), true);
+                    Arc(g, tr, rw, 16, 16, ri, 0, 360, false);
+                    if (p5.HasValue) Arc(g, Theme.Session, rw, 16, 16, ri, -90, 360 * Math.Max(0.04f, f5), true);
                     break;
+                }
             }
         }
     }
@@ -1797,6 +1875,29 @@ namespace ClaudeUsage
                         FillRound(g, f, Theme.Model);
                     }
                     y += S(32);
+                }
+
+                // Fable selon l'abonnement
+                var fi = TrayApp.FableInfo(a);
+                if (fi != null)
+                {
+                    if (fi.Item2.HasValue)
+                        y = Row(g, draw, fi.Item1, a.Fable, true, null, Theme.Fable, pad, y, w, body, small, inkB, muteB, track);
+                    else
+                    {
+                        if (draw)
+                        {
+                            using (var b = new SolidBrush(Theme.Fable)) g.FillEllipse(b, pad, y + S(5), S(9), S(9));
+                            g.DrawString(fi.Item1, body, inkB, pad + S(15), y);
+                        }
+                        y += S(26);
+                    }
+                    foreach (var ln in fi.Item3)
+                    {
+                        if (draw) g.DrawString(ln, small, muteB, pad, y);
+                        y += S(17);
+                    }
+                    y += S(8);
                 }
 
                 // Autres comptes

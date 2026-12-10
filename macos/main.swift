@@ -46,7 +46,7 @@ const norm = (b) => {
   for (const l of b.limits) {
     if (!l || typeof l !== 'object') continue;
     const txt = JSON.stringify([Object.keys(l), Object.values(l).filter(v => typeof v === 'string' && !/\d{4}-\d\d-\d\dT/.test(v))]).toLowerCase();
-    const model = (txt.match(/opus|sonnet|haiku/) || [null])[0];
+    const model = (txt.match(/opus|sonnet|haiku|fable|mythos/) || [null])[0];
     const kind = /5h|five|hour|session/.test(txt) ? 'five_hour' : /7d|seven|week/.test(txt) ? (model ? 'seven_day_' + model : 'seven_day') : null;
     if (!kind || out[kind]) continue;
     let u = l.utilization ?? l.percent ?? l.percentage ?? l.used_percent ?? l.usage;
@@ -64,14 +64,15 @@ try { const a = await fetch('/api/account', { credentials: 'include' }); if (a.o
 const o = await fetch('/api/organizations', { credentials: 'include' });
 if (!o.ok) return JSON.stringify({ status: o.status });
 const orgs = (await o.json()) || [];
+const planOf = (x) => { const t = ((x.capabilities || []).join(' ') + ' ' + (x.rate_limit_tier || '') + ' ' + (x.billing_type || '')).toLowerCase(); if (/ultra/.test(t)) return 'ultra'; if (/max_?20/.test(t)) return 'max20'; if (/max/.test(t)) return 'max5'; if (/enterprise/.test(t)) return 'enterprise'; if (/team|raven/.test(t)) return 'team'; if (/claude_pro|_pro\b/.test(t)) return 'pro'; return (x.capabilities || []).includes('chat') ? 'free' : ''; };
 const isChat = (x) => (x.capabilities || []).includes('chat');
 const ordered = orgs.filter(isChat).concat(orgs.filter(x => !isChat(x)));
-const diag = { orgs: orgs.map(x => ({ capabilities: x.capabilities || [] })), tried: [] };
+const diag = { orgs: orgs.map(x => ({ capabilities: x.capabilities || [], tier: x.rate_limit_tier || null, plan: planOf(x) })), tried: [] };
 let first = null;
 for (const org of ordered) {
   const r = await fetch('/api/organizations/' + org.uuid + '/usage', { credentials: 'include' });
   let body = null;
-  try { body = norm(await r.json()); } catch (e) {}
+  try { body = norm(await r.json()); if (body && typeof body === 'object') body._plan = planOf(org); } catch (e) {}
   diag.tried.push({ status: r.status, body: body });
   if (r.ok && body && (body.five_hour || body.seven_day)) return JSON.stringify({ status: 200, body: body, who: who, diag: diag });
   if (!first) first = { status: r.status, body: body };
@@ -152,6 +153,36 @@ func applyTheme(_ id: String) {
     weekColor = hexColor(th.4)
 }
 let modelColor = NSColor(srgbRed: 0.612, green: 0.471, blue: 0.902, alpha: 1)
+let fableColor = NSColor(srgbRed: 0.149, green: 0.651, blue: 0.604, alpha: 1)
+
+func planName(_ plan: String) -> String {
+    ["free": T("Gratuit", "Free"), "pro": "Pro", "max5": "Max 5x", "max20": "Max 20x", "ultra": "Ultra",
+     "team": "Team", "enterprise": "Enterprise"][plan] ?? ""
+}
+
+/// Consommation Fable selon l'abonnement : titre, % de la limite Fable (ou nil) et lignes d'explication ; nil s'il n'y a rien à montrer.
+/// Règles Anthropic : Max et Ultra incluent Fable jusqu'à 50 % de la limite hebdomadaire ; Pro et les sièges Team Standard
+/// le paient avec les crédits d'usage ; l'offre gratuite n'y a pas accès.
+func fableInfo(_ a: Account) -> (title: String, pct: Double?, lines: [String])? {
+    let plan = a.plan, f = a.fable?.pct
+    let title = "Fable" + (f != nil ? " · " + T("semaine", "week") : "") + (plan.isEmpty ? "" : "   (\(planName(plan)))")
+    let weekLeft = a.p7?.pct.map { max(0, 100 - $0) }
+    if ["max5", "max20", "ultra"].contains(plan) || f != nil {
+        var room = f.map { 50 * max(0, 1 - $0 / 100) } ?? 50
+        if let w = weekLeft { room = min(room, w) }
+        let fmt = f != nil ? T("Encore ≈ %d %% de ta limite de la semaine pour Fable", "≈ %d%% of your weekly limit still available for Fable")
+                           : T("Encore au plus %d %% de ta limite de la semaine pour Fable", "At most %d%% of your weekly limit still available for Fable")
+        return (title, f, [T("Inclus jusqu'à 50 % de ta limite de la semaine", "Included up to 50% of your weekly limit"), String(format: fmt, Int(room.rounded()))])
+    }
+    switch plan {
+    case "pro": return (title, nil, [T("Non inclus dans Pro : Fable est payé avec les crédits d'usage", "Not included in Pro: Fable is paid with usage credits")])
+    case "team", "enterprise":
+        return (title, nil, [T("Siège Premium : inclus jusqu'à 50 % de ta limite de la semaine", "Premium seat: included up to 50% of your weekly limit"),
+                             T("Siège Standard : payé avec les crédits d'usage", "Standard seat: paid with usage credits")])
+    case "free": return (title, nil, [T("Fable n'est pas disponible avec l'offre gratuite", "Fable isn't available on the free plan")])
+    default: return nil
+    }
+}
 
 func valueColor(_ p: Double) -> NSColor { p >= 90 ? .systemRed : p >= 70 ? .systemOrange : .labelColor }
 
@@ -354,6 +385,8 @@ final class Account {
     var loadingSince = Date.distantPast
     var p5: Period?, p7: Period?
     var extras: [(String, Double)] = []
+    var plan = ""
+    var fable: Period?
     var updated: Date?
     var status: String? = T("Chargement…", "Loading…")
     var lastDiag = T("(aucune réponse reçue pour l'instant)", "(no response received yet)")
@@ -1061,6 +1094,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
             for (k, label) in [("seven_day_opus", "Opus"), ("seven_day_sonnet", "Sonnet"), ("seven_day_haiku", "Haiku")] {
                 if let v = period(j[k])?.pct { a.extras.append((label + T(" · semaine", " · week"), v)) }
             }
+            if let pl = j["_plan"] as? String, !pl.isEmpty { a.plan = pl }
+            a.fable = j.keys.sorted().filter { $0.hasPrefix("seven_day_") && ($0.contains("fable") || $0.contains("mythos")) }
+                .compactMap { period(j[$0]) }.first { $0.pct != nil }
             if let x = j["extra_usage"] as? [String: Any], (x["is_enabled"] as? Bool) == true, let v = period(x)?.pct {
                 a.extras.append((T("Usage supplémentaire", "Extra usage"), v))
             }
@@ -1532,6 +1568,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, WKNavigationDe
             let bar = BarView(label, color: modelColor, small: true)
             bar.update(Period(pct: v, reset: nil), long: true, forecast: nil)
             let it = NSMenuItem(); it.view = bar; menu.addItem(it)
+        }
+        if let fi = fableInfo(a) {
+            if fi.pct != nil, let p = a.fable {
+                let bar = BarView(fi.title, color: fableColor, small: true)
+                bar.update(p, long: true, forecast: nil)
+                let it = NSMenuItem(); it.view = bar; menu.addItem(it)
+            } else {
+                menu.addItem(info("●  " + fi.title, color: .labelColor, size: 12))
+            }
+            fi.lines.forEach { menu.addItem(info("      " + $0, size: 11)) }
         }
 
         // Autres comptes
